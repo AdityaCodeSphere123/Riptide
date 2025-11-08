@@ -1,3 +1,0 @@
-2023CS10022, 2023CS10076
-Even though we have taken help from the following students and LLMs in terms of discussing ideas and coding practices, all our code is written by us.
-ChatGPT
