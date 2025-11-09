@@ -43,7 +43,13 @@ cmake .. -Dpybind11_DIR=$(python3 -m pybind11 --cmakedir) \
 
 # Step 7: Compile
 echo -e "${YELLOW}Compiling the bot...${NC}"
-make -j$(nproc)
+# Use nproc if available, otherwise fall back to macOS sysctl
+if command -v nproc >/dev/null 2>&1; then
+    NPROC=$(nproc)
+else
+    NPROC=$(sysctl -n hw.ncpu 2>/dev/null || echo 1)
+fi
+make -j"${NPROC}"
 
 # Step 8: Copy the module to the parent directory
 echo -e "${YELLOW}Copying module to game directory...${NC}"
@@ -63,9 +69,10 @@ read -r response
 
 if [[ "$response" == "y" || "$response" == "Y" ]]; then
     echo -e "${GREEN}Starting the game...${NC}"
-    echo -e "${YELLOW}Running: python3 gameEngine.py --mode aivai --circle student --square student${NC}"
-    python3 gameEngine.py --mode aivai --circle student --square student
+    echo -e "${YELLOW}Running: python3 gameEngine.py --mode aivai --circle student_cpp --square student_cpp${NC}"
+    # This command now correctly loads your C++ bot
+    python3 gameEngine.py --mode aivai --circle student_cpp --square student_cpp
 else
     echo -e "${GREEN}Setup complete! You can run the game later with:${NC}"
-    echo -e "${YELLOW}python3 gameEngine.py --mode aivai --circle student --square student${NC}"
+    echo -e "${YELLOW}python3 gameEngine.py --mode aivai --circle student_cpp --square student_cpp${NC}"
 fi

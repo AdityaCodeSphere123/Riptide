@@ -589,7 +589,7 @@ def get_agent(player: str, strategy: str) -> BaseAgent:
         return StudentAgent(player)
     elif strategy == "student_cpp":
         try:
-            import student_agent_cpp as student_agent
+            import student_agent as student_agent
             StudentAgentCpp = student_agent.StudentAgent
         except ImportError:
             StudentAgentCpp = None

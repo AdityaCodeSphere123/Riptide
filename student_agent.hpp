@@ -8,45 +8,31 @@
 #include <utility>
 #include <cstdint>
 #include "agent.hpp"
+#include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
+namespace py = pybind11;
 using std::string;
 using std::vector;
 using std::map;
 using std::pair;
 using std::set;
 
-// Type definitions for clarity
-using Piece = map<string, string>;
-using Board = vector<vector<Piece>>;
-using PieceMap = map<pair<int, int>, Piece>;
+// Type definitions are in agent.hpp
 
-// Move structure
-struct Move {
-    string action;
-    vector<int> from;
-    vector<int> to;
-    vector<int> pushed_to;
-    string orientation;
-    
-    Move() {}
-    Move(const string& a, const vector<int>& f, const vector<int>& t, 
-         const vector<int>& p, const string& o)
-        : action(a), from(f), to(t), pushed_to(p), orientation(o) {}
-};
-
-class StudentAgent : public Agent {
+class StudentAgent {
 public:
     // Constructor
-    StudentAgent(string side) : Agent(side), MY_SIDE(side) {
+    StudentAgent(string side) : MY_SIDE(side) {
         OPP_SIDE = (side == "circle") ? "square" : "circle";
         initialize_zobrist_table();
         initialize_eval_tables();
     }
     
-    // Main decision function
-    Move choose(const Board& board, int rows, int cols,
-                const vector<int>& last_move,
-                float current_player_time, float opponent_time);
+    // Main decision function (signature updated)
+    py::dict choose(const Board& board, int rows, int cols,
+                    const vector<int>& score_cols,
+                    float current_player_time, float opponent_time);
     
 private:
     // Game state
@@ -66,10 +52,11 @@ private:
     vector<vector<int>> distance_to_goal_square;
     void initialize_eval_tables();
     
-    // Search functions
+    // Search functions (signature updated)
     pair<Move, double> minimax(Board& board, PieceMap& my_pieces, PieceMap& opp_pieces,
                                int depth, const string& current_player, 
-                               double alpha, double beta, int rows, int cols);
+                               double alpha, double beta, int rows, int cols,
+                               set<uint64_t>& position_history, int initial_depth);
     
     // Move generation
     vector<Move> generate_all_moves(Board& board, PieceMap& pieces, 
@@ -83,9 +70,6 @@ private:
     // Evaluation
     double evaluate(const Board& board, const PieceMap& my_pieces, 
                    const PieceMap& opp_pieces, int rows, int cols);
-    double evaluate_piece_position(int x, int y, const string& owner, int rows, int cols);
-    double evaluate_scoring_potential(const Board& board, const PieceMap& pieces, 
-                                     const string& owner, int rows, int cols);
     
     // Quick tactical checks
     Move find_immediate_win(const Board& board, const PieceMap& my_pieces, 
@@ -97,17 +81,13 @@ private:
     bool is_valid_position(int x, int y, int rows, int cols);
     bool is_my_score_area(int x, int y, const string& player, int rows, int cols);
     bool is_opponent_score_area(int x, int y, const string& player, int rows, int cols);
-    bool can_reach_in_one_move(const Board& board, int x, int y, 
-                               int target_x, int target_y, const Piece& piece);
-    int count_scored_pieces(const Board& board, const PieceMap& pieces, 
-                           const string& owner, int rows, int cols);
     
-    // Move execution helpers
+    // Move execution helpers (IMPLEMENTED IN .CPP)
     void make_move(Board& board, PieceMap& player_pieces, PieceMap& opponent_pieces,
                   const Move& move, const string& player);
     void undo_move(Board& board, PieceMap& player_pieces, PieceMap& opponent_pieces,
                   const Move& move, const string& player, 
-                  const Piece& original_from, const Piece& original_to);
+                  const Piece& original_from, const Piece& original_to, const Piece& original_pushed);
 };
 
 #endif // STUDENT_AGENT_HPP
