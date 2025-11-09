@@ -588,11 +588,17 @@ def get_agent(player: str, strategy: str) -> BaseAgent:
     elif strategy == "student":
         return StudentAgent(player)
     elif strategy == "student_cpp":
-        try:
-            import student_agent as student_agent
-            StudentAgentCpp = student_agent.StudentAgent
-        except ImportError:
-            StudentAgentCpp = None
+        # The pybind11 module can be built with different names depending on the build
+        # (e.g. `student_agent` or `student_agent_cpp`). Try both before falling back.
+        StudentAgentCpp = None
+        for modname in ("student_agent", "student_agent_cpp"):
+            try:
+                student_agent = __import__(modname)
+                StudentAgentCpp = getattr(student_agent, "StudentAgent", None)
+                if StudentAgentCpp:
+                    break
+            except ImportError:
+                StudentAgentCpp = None
         if StudentAgentCpp:
             return StudentAgentCpp(player)
         else:
