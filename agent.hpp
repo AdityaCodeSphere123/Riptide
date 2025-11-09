@@ -25,5 +25,13 @@ struct Move {
          const std::string& orientation_)
         : action(action_), from(from_), to(to_), pushed_to(pushed_to_), orientation(orientation_) {}
 };
+class Agent {
+protected:
+    string side; // "circle" or "square"
+    
+public:
+    Agent(const string& s) : side(s) {}
+    virtual ~Agent() = default;
+};
 
 #endif // AGENT_HPP

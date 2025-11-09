@@ -3,279 +3,366 @@
 #include <pybind11/stl.h>
 #include <algorithm>
 #include <queue>
+#include <deque>
 #include <random>
 #include <cmath>
 #include <limits>
 #include <chrono>
+#include <iostream>
 
 namespace py = pybind11;
 
-// Constants
-const vector<pair<int,int>> DIRECTIONS = {{1,0}, {-1,0}, {0,1}, {0,-1}};
-const int MAX_DEPTH_FAST = 2;
-const int MAX_DEPTH_NORMAL = 3;
-const int MAX_DEPTH_SLOW = 4;
-const double TIME_THRESHOLD_FAST = 5.0;
-const double TIME_THRESHOLD_NORMAL = 15.0;
-const double INF = 1e9;
+// ======================
+// Constructor and Initialization
+// ======================
 
-// ==========================================================
-// HELPER FUNCTIONS (MOVED FROM MINIMAX.CPP)
-// ==========================================================
-
-// Check if game is won by a player
-static bool is_game_won(const PieceMap& pieces, const string& player, int rows, int cols, const vector<int>& score_cols) {
-    (void)cols; // cols not currently used in this helper
-    int goal_row = (player == "circle") ? 2 : rows - 3;
-    int count = 0;
-    
-    for (int x : score_cols) {
-        auto it = pieces.find({x, goal_row});
-        if (it != pieces.end() && it->second.at("side") == "stone") {
-            count++;
-        }
-    }
-    
-    return count >= 4;
+StudentAgent::StudentAgent(string side) : Agent(side), MY_SIDE(side) {
+    OPP_SIDE = (side == "circle") ? "square" : "circle";
+    move_count = 0;
+    total_time_used = 0.0;
+    initialize_zobrist();
+    initialize_evaluation_tables();
 }
 
-// Calculate minimum distance to goal for a stone
-static int distance_to_goal(int x, int y, const string& player, int rows, const vector<int>& score_cols) {
-    int goal_row = (player == "circle") ? 2 : rows - 3;
-    int goal_col_start = score_cols.front();
-    int goal_col_end = score_cols.back();
+void StudentAgent::initialize_zobrist() {
+    // Enhanced Zobrist hashing with comprehensive state coverage
+    std::mt19937_64 rng(1337);
+    zobrist_table.resize(13, vector<vector<uint64_t>>(12, vector<uint64_t>(12)));
     
-    int row_dist = abs(y - goal_row);
-    int col_dist = 0;
-    
-    if (x < goal_col_start) {
-        col_dist = goal_col_start - x;
-    } else if (x > goal_col_end) {
-        col_dist = x - goal_col_end;
-    }
-    
-    return row_dist + col_dist;
-}
-
-// Count mobility (empty adjacent cells)
-static int count_mobility(const Board& board, int x, int y, int rows, int cols) {
-    static const vector<pair<int,int>> dirs = {{1,0}, {-1,0}, {0,1}, {0,-1}};
-    int mobility = 0;
-    
-    for (auto [dx, dy] : dirs) {
-        int nx = x + dx;
-        int ny = y + dy;
-        if (nx >= 0 && nx < cols && ny >= 0 && ny < rows && board[ny][nx].empty()) {
-            mobility++;
-        }
-    }
-    return mobility;
-}
-
-
-// ====================
-// Initialization
-// ====================
-
-void StudentAgent::initialize_zobrist_table() {
-    const int NUM_SQUARES = 17 * 16; // Max board size
-    const int NUM_PIECE_TYPES = 6; // circle/square * stone/river_h/river_v
-    std::mt19937_64 rng(12345); // Fixed seed for consistency
-    
-    zobrist_table.resize(NUM_SQUARES, vector<uint64_t>(NUM_PIECE_TYPES));
-    for (int i = 0; i < NUM_SQUARES; ++i) {
-        for (int j = 0; j < NUM_PIECE_TYPES; ++j) {
-            zobrist_table[i][j] = rng();
+    // 12 states for complete piece representation
+    for (int y = 0; y < 13; ++y) {
+        for (int x = 0; x < 12; ++x) {
+            for (int state = 0; state < 12; ++state) {
+                zobrist_table[y][x][state] = rng();
+            }
         }
     }
 }
 
-void StudentAgent::initialize_eval_tables() {
-    // These tables seem hardcoded for 12x13. This might be risky if board size changes.
-    // For now, we'll assume this is the intended size.
-    position_values = {
-        {10, 15, 20, 25, 30, 35, 35, 30, 25, 20, 15, 10},
-        {15, 25, 35, 45, 55, 60, 60, 55, 45, 35, 25, 15},
-        {20, 35, 50, 65, 80, 85, 85, 80, 65, 50, 35, 20},
-        {25, 45, 65, 80, 90, 95, 95, 90, 80, 65, 45, 25},
-        {30, 50, 70, 85, 95, 100, 100, 95, 85, 70, 50, 30},
-        {30, 50, 70, 85, 95, 100, 100, 95, 85, 70, 50, 30},
-        {25, 45, 65, 80, 90, 95, 95, 90, 80, 65, 45, 25},
-        {20, 35, 50, 65, 80, 85, 85, 80, 65, 50, 35, 20},
-        {15, 25, 35, 45, 55, 60, 60, 55, 45, 35, 25, 15},
-        {10, 15, 20, 25, 30, 35, 35, 30, 25, 20, 15, 10},
-        {5, 10, 15, 20, 25, 30, 30, 25, 20, 15, 10, 5},
-        {0, 5, 10, 15, 20, 25, 25, 20, 15, 10, 5, 0},
-        {0, 0, 5, 10, 15, 20, 20, 15, 10, 5, 0, 0}
-    };
-    
-    distance_to_goal_circle = {
-        {6, 5, 4, 3, 2, 2, 2, 2, 3, 4, 5, 6},
-        {5, 4, 3, 2, 1, 1, 1, 1, 2, 3, 4, 5},
-        {4, 3, 2, 1, 0, 0, 0, 0, 1, 2, 3, 4}, // Goal Row
-        {5, 4, 3, 2, 1, 1, 1, 1, 2, 3, 4, 5},
-        {6, 5, 4, 3, 2, 2, 2, 2, 3, 4, 5, 6},
-        {7, 6, 5, 4, 3, 3, 3, 3, 4, 5, 6, 7},
-        {8, 7, 6, 5, 4, 4, 4, 4, 5, 6, 7, 8},
-        {9, 8, 7, 6, 5, 5, 5, 5, 6, 7, 8, 9},
-        {10, 9, 8, 7, 6, 6, 6, 6, 7, 8, 9, 10},
-        {11, 10, 9, 8, 7, 7, 7, 7, 8, 9, 10, 11},
-        {12, 11, 10, 9, 8, 8, 8, 8, 9, 10, 11, 12}, // Square Goal Row
-        {13, 12, 11, 10, 9, 9, 9, 9, 10, 11, 12, 13},
-        {14, 13, 12, 11, 10, 10, 10, 10, 11, 12, 13, 14}
-    };
-    
-    distance_to_goal_square = distance_to_goal_circle;
-    std::reverse(distance_to_goal_square.begin(), distance_to_goal_square.end());
-}
-
-// ====================
-// Utility Functions
-// ====================
-
-bool StudentAgent::is_valid_position(int x, int y, int rows, int cols) {
-    return x >= 0 && x < cols && y >= 0 && y < rows;
-}
-
-bool StudentAgent::is_my_score_area(int x, int y, const string& player, int rows, int cols) {
-    // This logic needs to be dynamic based on 'score_cols'
-    // For now, it assumes the hardcoded 4-7 range
-    int score_start = (cols == 12) ? 4 : 4; // Simplified
-    int score_end = (cols == 12) ? 7 : 7;
-    
-    if (x < score_start || x > score_end) return false;
-    return (player == "circle") ? (y == 2) : (y == rows - 3);
-}
-
-bool StudentAgent::is_opponent_score_area(int x, int y, const string& player, int rows, int cols) {
-    int score_start = (cols == 12) ? 4 : 4; // Simplified
-    int score_end = (cols == 12) ? 7 : 7;
-    
-    if (x < score_start || x > score_end) return false;
-    return (player == "circle") ? (y == rows - 3) : (y == 2);
-}
-
-int StudentAgent::get_piece_index(const Piece& piece) {
-    const string& owner = piece.at("owner");
-    const string& side = piece.at("side");
-    
-    int base = (owner == "circle") ? 0 : 3;
-    
-    if (side == "stone") return base;
-    if (piece.at("orientation") == "horizontal") return base + 1;
-    return base + 2;
-}
-
-uint64_t StudentAgent::compute_hash(const Board& board, int rows, int cols) {
+uint64_t StudentAgent::compute_zobrist_hash(const Board& board, int rows, int cols) {
     uint64_t hash = 0;
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < cols; ++x) {
             if (!board[y][x].empty()) {
-                int square_idx = y * cols + x;
-                int piece_idx = get_piece_index(board[y][x]);
-                hash ^= zobrist_table[square_idx][piece_idx];
+                const auto& piece = board[y][x];
+                int state = 0;
+                
+                // Comprehensive state encoding
+                if (piece.at("owner") == "circle") {
+                    if (piece.at("side") == "stone") {
+                        state = 0;
+                    } else if (piece.count("orientation") && piece.at("orientation") == "horizontal") {
+                        state = 1;
+                    } else {
+                        state = 2;
+                    }
+                } else {
+                    if (piece.at("side") == "stone") {
+                        state = 3;
+                    } else if (piece.count("orientation") && piece.at("orientation") == "horizontal") {
+                        state = 4;
+                    } else {
+                        state = 5;
+                    }
+                }
+                
+                hash ^= zobrist_table[y][x][state];
             }
         }
     }
     return hash;
 }
 
-// ====================
-// River Movement
-// ====================
+void StudentAgent::initialize_evaluation_tables() {
+    // Advanced position gradients combining both approaches
+    position_gradients = {
+        {100,110,120,130,140,150,150,140,130,120,110,100},
+        {120,140,200,250,400,400,400,400,250,200,140,120},
+        {100,120,200,300,700,700,700,700,300,200,120,100},
+        {80, 80, 180,200,180,160,160,180,200,180,80, 80},
+        {70, 70, 130,120,100,100,100,100,120,130,70, 70},
+        {60, 60, 60, 70, 60, 60, 60, 60, 70, 60, 60, 60},
+        {50, 50, 50, 50, 40, 40, 40, 40, 50, 50, 50, 50},
+        {40, 40, 40, 40, 30, 30, 30, 30, 40, 40, 40, 40},
+        {30, 30, 30, 20, 20, 20, 20, 20, 20, 30, 30, 30},
+        {20, 20, 20, 10, 10, 10, 10, 10, 10, 20, 20, 20},
+        {10, 10, 10, 5,  5,  5,  5,  5,  5,  10, 10, 10},
+        {5,  5,  5,  2,  2,  2,  2,  2,  2,  5,  5,  5},
+        {0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0}
+    };
+    
+    // Pre-computed Manhattan distances for quick access
+    circle_distances = {
+        {6, 5, 4, 3, 2, 2, 2, 2, 3, 4, 5, 6},
+        {5, 4, 3, 2, 1, 1, 1, 1, 2, 3, 4, 5},
+        {4, 3, 2, 1, 0, 0, 0, 0, 1, 2, 3, 4},
+        {5, 4, 3, 2, 1, 1, 1, 1, 2, 3, 4, 5},
+        {6, 5, 4, 3, 2, 2, 2, 2, 3, 4, 5, 6},
+        {7, 6, 5, 4, 3, 3, 3, 3, 4, 5, 6, 7},
+        {8, 7, 6, 5, 4, 4, 4, 4, 5, 6, 7, 8},
+        {9, 8, 7, 6, 5, 5, 5, 5, 6, 7, 8, 9},
+        {10,9, 8, 7, 6, 6, 6, 6, 7, 8, 9, 10},
+        {11,10,9, 8, 7, 7, 7, 7, 8, 9, 10,11},
+        {12,11,10,9, 8, 8, 8, 8, 9, 10,11,12},
+        {13,12,11,10,9, 9, 9, 9, 10,11,12,13},
+        {14,13,12,11,10,10,10,10,11,12,13,14}
+    };
+    
+    square_distances = circle_distances;
+    std::reverse(square_distances.begin(), square_distances.end());
+}
 
-vector<pair<int,int>> StudentAgent::get_river_destinations(
-    const Board& board, int x, int y, const string& owner, int rows, int cols) {
+// ======================
+// Utility Functions
+// ======================
+
+bool StudentAgent::in_bounds(int x, int y, int rows, int cols) {
+    return x >= 0 && x < cols && y >= 0 && y < rows;
+}
+
+int StudentAgent::get_score_start(int cols) {
+    return 4; // Scoring area always starts at column 4
+}
+
+int StudentAgent::get_score_row(const string& player, int rows) {
+    return (player == "circle") ? 2 : rows - 3;
+}
+
+bool StudentAgent::is_score_area(int x, int y, const string& player, int rows, int cols) {
+    int start = get_score_start(cols);
+    int width = 4; // Always 4 columns for scoring
+    if (x < start || x >= start + width) return false;
+    return y == get_score_row(player, rows);
+}
+
+bool StudentAgent::is_opponent_score(int x, int y, const string& player, int rows, int cols) {
+    return is_score_area(x, y, (player == "circle") ? "square" : "circle", rows, cols);
+}
+
+int StudentAgent::count_scoring_stones(const Board& board, const string& player, int rows, int cols) {
+    int count = 0;
+    int score_row = get_score_row(player, rows);
     
-    vector<pair<int,int>> destinations;
-    set<pair<int,int>> visited_rivers;
-    std::queue<pair<int,int>> river_queue;
+    for (int x = 4; x <= 7; ++x) { // Score columns are 4-7
+        if (in_bounds(x, score_row, rows, cols)) {
+            const auto& piece = board[score_row][x];
+            if (!piece.empty() && piece.at("owner") == player && piece.at("side") == "stone") {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+void StudentAgent::build_piece_maps(const Board& board, PieceMap& my_pieces, PieceMap& opp_pieces, int rows, int cols) {
+    my_pieces.clear();
+    opp_pieces.clear();
     
-    river_queue.push({x, y});
-    visited_rivers.insert({x, y});
-    
-    while (!river_queue.empty()) {
-        auto [rx, ry] = river_queue.front();
-        river_queue.pop();
-        
-        if (!board[ry][rx].empty() && board[ry][rx].at("side") == "river") {
-            string orientation = board[ry][rx].at("orientation");
-            vector<pair<int,int>> flow_dirs = (orientation == "horizontal") 
-                ? vector<pair<int,int>>{{1,0}, {-1,0}} 
-                : vector<pair<int,int>>{{0,1}, {0,-1}};
-            
-            for (auto [dx, dy] : flow_dirs) {
-                int cx = rx + dx, cy = ry + dy;
-                
-                while (is_valid_position(cx, cy, rows, cols)) {
-                    if (is_opponent_score_area(cx, cy, owner, rows, cols)) break;
-                    
-                    if (board[cy][cx].empty()) {
-                        destinations.push_back({cx, cy});
-                        cx += dx; cy += dy;
-                    } else if (board[cy][cx].at("side") == "river" && 
-                              visited_rivers.find({cx, cy}) == visited_rivers.end()) {
-                        river_queue.push({cx, cy});
-                        visited_rivers.insert({cx, cy});
-                        break;
-                    } else {
-                        break;
-                    }
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            if (!board[y][x].empty()) {
+                if (board[y][x].at("owner") == MY_SIDE) {
+                    my_pieces[{x, y}] = board[y][x];
+                } else {
+                    opp_pieces[{x, y}] = board[y][x];
                 }
             }
         }
     }
+}
+
+// ======================
+// Advanced River Flow Calculation
+// ======================
+
+vector<pair<int,int>> StudentAgent::compute_river_flow(const Board& board,
+                                                       int rx, int ry,
+                                                       int sx, int sy,
+                                                       const string& player,
+                                                       int rows, int cols,
+                                                       bool is_push) {
+    vector<pair<int,int>> destinations;
+    set<pair<int,int>> visited;
+    std::queue<pair<int,int>> q;
     
+    q.push({rx, ry});
+    
+    while (!q.empty()) {
+        auto [x, y] = q.front();
+        q.pop();
+        
+        if (visited.count({x, y})) continue;
+        visited.insert({x, y});
+        
+        // Handle push case where river pushes stone
+        const auto& cell = (is_push && x == rx && y == ry) ? board[sy][sx] : board[y][x];
+        
+        if (cell.empty()) {
+            if (!is_opponent_score(x, y, player, rows, cols)) {
+                destinations.push_back({x, y});
+            }
+            continue;
+        }
+        
+        if (cell.at("side") != "river") continue;
+        
+        string orientation = cell.count("orientation") ? cell.at("orientation") : "horizontal";
+        vector<pair<int,int>> dirs = (orientation == "horizontal") ?
+            vector<pair<int,int>>{{1,0}, {-1,0}} :
+            vector<pair<int,int>>{{0,1}, {0,-1}};
+        
+        for (auto [dx, dy] : dirs) {
+            int nx = x + dx, ny = y + dy;
+            
+            while (in_bounds(nx, ny, rows, cols)) {
+                if (is_opponent_score(nx, ny, player, rows, cols)) break;
+                
+                const auto& next_cell = board[ny][nx];
+                
+                if (next_cell.empty()) {
+                    destinations.push_back({nx, ny});
+                    nx += dx; ny += dy;
+                    continue;
+                }
+                
+                // Don't flow back through the starting piece
+                if (nx == sx && ny == sy) {
+                    nx += dx; ny += dy;
+                    continue;
+                }
+                
+                if (next_cell.at("side") == "river" && !visited.count({nx, ny})) {
+                    q.push({nx, ny});
+                    break;
+                }
+                
+                break;
+            }
+        }
+    }
+    
+    // Remove duplicates
     sort(destinations.begin(), destinations.end());
     destinations.erase(unique(destinations.begin(), destinations.end()), destinations.end());
     
     return destinations;
 }
 
-// ====================
-// Move Generation
-// ====================
+// ======================
+// BFS River-Aware Distance (Advanced from Friend 2)
+// ======================
 
-vector<Move> StudentAgent::generate_moves(
-    Board& board, int x, int y, const Piece& piece, 
-    const string& owner, int rows, int cols) {
+vector<vector<int>> StudentAgent::compute_bfs_distances(const Board& board,
+                                                        const string& player,
+                                                        int rows, int cols) {
+    const int MAX_DIST = rows * cols;
+    vector<vector<int>> dist(rows, vector<int>(cols, MAX_DIST));
     
+    int target_row = get_score_row(player, rows);
+    
+    // Build reverse adjacency graph for efficient BFS
+    vector<vector<vector<pair<int,int>>>> rev_adj(rows, 
+        vector<vector<pair<int,int>>>(cols));
+    
+    // Build reverse edges by computing where each piece can go
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            if (!board[y][x].empty() && board[y][x].at("owner") == player) {
+                auto moves = generate_moves(const_cast<Board&>(board), x, y, 
+                                          board[y][x], player, rows, cols);
+                
+                for (const auto& move : moves) {
+                    if (move.action == "move" && move.to.size() >= 2) {
+                        int tx = move.to[0], ty = move.to[1];
+                        if (in_bounds(tx, ty, rows, cols)) {
+                            rev_adj[ty][tx].push_back({x, y});
+                        }
+                    } else if (move.action == "push" && move.to.size() >= 2) {
+                        // For pushes, the pusher ends up at the "to" position
+                        int tx = move.to[0], ty = move.to[1];
+                        if (in_bounds(tx, ty, rows, cols)) {
+                            rev_adj[ty][tx].push_back({x, y});
+                        }
+                    }
+                }
+            }
+        }
+    }
+    
+    // Multi-source BFS from scoring cells
+    std::deque<pair<int,int>> q;
+    
+    // Seed with empty scoring cells and stones already scoring
+    for (int x = 4; x <= 7; ++x) {
+        if (in_bounds(x, target_row, rows, cols)) {
+            const auto& cell = board[target_row][x];
+            if (cell.empty() || 
+                (cell.at("owner") == player && cell.at("side") == "stone")) {
+                dist[target_row][x] = 0;
+                q.push_back({x, target_row});
+            }
+        }
+    }
+    
+    // BFS propagation through reverse graph
+    while (!q.empty()) {
+        auto [cx, cy] = q.front();
+        q.pop_front();
+        int cd = dist[cy][cx];
+        
+        for (auto [px, py] : rev_adj[cy][cx]) {
+            if (dist[py][px] > cd + 1) {
+                dist[py][px] = cd + 1;
+                q.push_back({px, py});
+            }
+        }
+    }
+    
+    return dist;
+}
+
+// ======================
+// Move Generation
+// ======================
+
+vector<Move> StudentAgent::generate_moves(Board& board, int x, int y,
+                                         const Piece& piece, const string& owner,
+                                         int rows, int cols) {
     vector<Move> moves;
+    const vector<pair<int,int>> dirs = {{1,0}, {-1,0}, {0,1}, {0,-1}};
     const string& side = piece.at("side");
     
-    // Basic movement and pushes
-    for (auto [dx, dy] : DIRECTIONS) {
+    for (auto [dx, dy] : dirs) {
         int nx = x + dx, ny = y + dy;
         
-        if (!is_valid_position(nx, ny, rows, cols)) continue;
-        if (is_opponent_score_area(nx, ny, owner, rows, cols)) continue;
+        if (!in_bounds(nx, ny, rows, cols)) continue;
+        if (is_opponent_score(nx, ny, owner, rows, cols)) continue;
         
         if (board[ny][nx].empty()) {
             moves.push_back(Move("move", {x,y}, {nx,ny}, {}, ""));
         } else {
-            const Piece& target = board[ny][nx];
-            
-            if (target.at("owner") != owner) {
-                // Push logic
-                if (side == "stone" && target.at("side") == "stone") {
-                    int px = nx + dx, py = ny + dy;
-                    if (is_valid_position(px, py, rows, cols) && 
-                        board[py][px].empty() &&
-                        !is_opponent_score_area(px, py, owner, rows, cols)) { // Cannot push into *own* opp score area
-                        moves.push_back(Move("push", {x,y}, {nx,ny}, {px,py}, ""));
-                    }
-                } else if (side == "river" && target.at("side") == "stone") {
-                    auto push_destinations = get_river_destinations(board, nx, ny, owner, rows, cols);
-                    for (auto [px, py] : push_destinations) {
-                        moves.push_back(Move("push", {x,y}, {nx,ny}, {px,py}, ""));
-                    }
-                }
-            }
+            const auto& target = board[ny][nx];
             
             if (target.at("side") == "river") {
-                auto river_dests = get_river_destinations(board, nx, ny, owner, rows, cols);
-                for (auto [rx, ry] : river_dests) {
-                    moves.push_back(Move("move", {x,y}, {rx,ry}, {}, ""));
+                // River-assisted movement
+                auto flow = compute_river_flow(board, nx, ny, x, y, owner, rows, cols);
+                for (auto [fx, fy] : flow) {
+                    moves.push_back(Move("move", {x,y}, {fx,fy}, {}, ""));
+                }
+            } else if (side == "stone") {
+                // Stone pushing stone
+                int px = nx + dx, py = ny + dy;
+                if (in_bounds(px, py, rows, cols) && board[py][px].empty() &&
+                    !is_opponent_score(px, py, target.at("owner"), rows, cols)) {
+                    moves.push_back(Move("push", {x,y}, {nx,ny}, {px,py}, ""));
+                }
+            } else { // River pushing stone
+                auto push_dests = compute_river_flow(board, x, y, nx, ny, 
+                                                    target.at("owner"), rows, cols, true);
+                for (auto [px, py] : push_dests) {
+                    if (!is_opponent_score(px, py, target.at("owner"), rows, cols)) {
+                        moves.push_back(Move("push", {x,y}, {nx,ny}, {px,py}, ""));
+                    }
                 }
             }
         }
@@ -283,565 +370,673 @@ vector<Move> StudentAgent::generate_moves(
     
     // Flip moves
     if (side == "stone") {
-        moves.push_back(Move("flip", {x,y}, {}, {}, "horizontal"));
-        moves.push_back(Move("flip", {x,y}, {}, {}, "vertical"));
+        moves.push_back(Move("flip", {x,y}, {x,y}, {}, "horizontal"));
+        moves.push_back(Move("flip", {x,y}, {x,y}, {}, "vertical"));
     } else {
-        moves.push_back(Move("flip", {x,y}, {}, {}, ""));
+        moves.push_back(Move("flip", {x,y}, {x,y}, {}, ""));
     }
     
-    // Rotate move
+    // Rotate for rivers
     if (side == "river") {
-        string new_orient = (piece.at("orientation") == "horizontal") ? "vertical" : "horizontal";
-        moves.push_back(Move("rotate", {x,y}, {}, {}, new_orient));
+        string ori = piece.count("orientation") ? piece.at("orientation") : "horizontal";
+        string new_orient = (ori == "horizontal") ? "vertical" : "horizontal";
+        moves.push_back(Move("rotate", {x,y}, {x,y}, {}, new_orient));
     }
     
     return moves;
 }
 
-vector<Move> StudentAgent::generate_all_moves(
-    Board& board, PieceMap& pieces, const string& player, int rows, int cols) {
-    
+vector<Move> StudentAgent::generate_all_moves(const Board& board,
+                                             const string& player,
+                                             int rows, int cols) {
     vector<Move> all_moves;
     
-    for (const auto& [pos, piece] : pieces) {
-        if (piece.at("owner") == player) {
-            auto moves = generate_moves(board, pos.first, pos.second, piece, player, rows, cols);
-            all_moves.insert(all_moves.end(), moves.begin(), moves.end());
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            if (!board[y][x].empty() && board[y][x].at("owner") == player) {
+                auto moves = generate_moves(const_cast<Board&>(board), x, y, 
+                                          board[y][x], player, rows, cols);
+                all_moves.insert(all_moves.end(), moves.begin(), moves.end());
+            }
         }
     }
     
     return all_moves;
 }
 
-// ====================
-// Tactical Analysis
-// ====================
+// ======================
+// Comprehensive Evaluation
+// ======================
 
-Move StudentAgent::find_immediate_win(const Board& board, const PieceMap& my_pieces, int rows, int cols) {
-    // (Implementation from old file is fine)
-    for (const auto& [pos, piece] : my_pieces) {
-        if (piece.at("side") != "stone") continue;
-        int x = pos.first, y = pos.second;
-        for (auto [dx, dy] : DIRECTIONS) {
-            int nx = x + dx, ny = y + dy;
-            if (is_valid_position(nx, ny, rows, cols) && 
-                board[ny][nx].empty() &&
-                is_my_score_area(nx, ny, MY_SIDE, rows, cols)) {
-                return Move("move", {x,y}, {nx,ny}, {}, "");
-            }
-            if (is_valid_position(nx, ny, rows, cols) &&
-                !board[ny][nx].empty() && 
-                board[ny][nx].at("side") == "river") {
-                auto destinations = get_river_destinations(board, nx, ny, MY_SIDE, rows, cols);
-                for (auto [rx, ry] : destinations) {
-                    if (is_my_score_area(rx, ry, MY_SIDE, rows, cols)) {
-                        return Move("move", {x,y}, {rx,ry}, {}, "");
-                    }
-                }
-            }
-        }
-    }
-    return Move();
-}
-
-Move StudentAgent::block_immediate_threat(
-    const Board& board, const PieceMap& my_pieces, 
-    const PieceMap& opp_pieces, int rows, int cols) {
-    // (Implementation from old file is fine)
-    for (const auto& [pos, piece] : opp_pieces) {
-        if (piece.at("side") != "stone") continue;
-        int x = pos.first, y = pos.second;
-        for (auto [dx, dy] : DIRECTIONS) {
-            int nx = x + dx, ny = y + dy;
-            if (is_valid_position(nx, ny, rows, cols) && 
-                board[ny][nx].empty() &&
-                is_my_score_area(nx, ny, OPP_SIDE, rows, cols)) {
-                // Threat found at (nx, ny)
-                for (const auto& [my_pos, my_piece] : my_pieces) {
-                    int mx = my_pos.first, my = my_pos.second;
-                    for (auto [mdx, mdy] : DIRECTIONS) {
-                        int mnx = mx + mdx, mny = my + mdy;
-                        if (mnx == nx && mny == ny) {
-                            return Move("move", {mx,my}, {nx,ny}, {}, "");
-                        }
-                    }
-                    if (my_piece.at("side") == "stone") {
-                        for (auto [pdx, pdy] : DIRECTIONS) {
-                            int pnx = mx + pdx, pny = my + pdy;
-                            if (pnx == x && pny == y) {
-                                int px = x + pdx, py = y + pdy;
-                                if (is_valid_position(px, py, rows, cols) && 
-                                    board[py][px].empty() &&
-                                    !is_my_score_area(px, py, OPP_SIDE, rows, cols)) {
-                                    return Move("push", {mx,my}, {x,y}, {px,py}, "");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    return Move();
-}
-
-// ====================
-// Evaluation (MERGED FROM MINIMAX.CPP)
-// ====================
-
-double StudentAgent::evaluate(
-    const Board& board,
-    const PieceMap& my_pieces,
-    const PieceMap& opp_pieces,
-    int rows, int cols) {
-    
-    if (board.empty() || board[0].empty()) return 0.0;
-    
-    // This needs score_cols. We must get it from somewhere.
-    // For now, assume hardcoded 4-7
-    vector<int> score_cols = {4, 5, 6, 7};
-
-    // ===== CHECK WIN CONDITIONS =====
-    if (is_game_won(my_pieces, MY_SIDE, rows, cols, score_cols)) {
-        return 100000.0;
-    }
-    if (is_game_won(opp_pieces, OPP_SIDE, rows, cols, score_cols)) {
-        return -100000.0;
-    }
-    
-    // ===== EVALUATION WEIGHTS =====
-    const double WEIGHT_SCORED_STONE = 8000.0;
-    const double WEIGHT_NEAR_GOAL_STONE = 1500.0;
-    const double WEIGHT_DISTANCE = -120.0;
-    const double WEIGHT_CENTRAL_CONTROL = 15.0;
-    const double WEIGHT_MOBILITY = 8.0;
-    const double WEIGHT_RIVER_VALUE = 20.0;
-    const double WEIGHT_ADVANCED_POSITION = 80.0;
-    const double WEIGHT_DEFENSIVE = -60.0;
-    const double WEIGHT_FORMATION = 25.0;
-    
+double StudentAgent::evaluate_scoring(const Board& board,
+                                     const string& player,
+                                     int rows, int cols) {
     double score = 0.0;
+    int stones = count_scoring_stones(board, player, rows, cols);
     
-    // ===== EVALUATE MY PIECES =====
-    int my_scored = 0;
-    int my_near_goal = 0;
-    int my_rivers = 0;
-    double my_distance_sum = 0.0;
-    int my_attackers = 0;
+    if (stones >= 4) return 10000000.0; // Win condition
     
-    int my_goal_row = (MY_SIDE == "circle") ? 2 : rows - 3;
-    int opp_half_threshold = (MY_SIDE == "circle") ? rows / 2 : rows / 2;
+    score += stones * SCORE_WEIGHT;
     
-    for (const auto& [pos, piece] : my_pieces) {
-        int x = pos.first;
-        int y = pos.second;
-        const string& side = piece.at("side");
-        
-        if (x >= score_cols.front() && x <= score_cols.back() && y == my_goal_row && side == "stone") {
-            my_scored++;
-            continue;
-        }
-        
-        if (side == "stone") {
-            int dist = distance_to_goal(x, y, MY_SIDE, rows, score_cols);
-            my_distance_sum += dist;
-            my_attackers++;
-            
-            if (dist <= 1) my_near_goal++;
-            
-            bool in_opp_half = (MY_SIDE == "circle") ? (y > opp_half_threshold) : (y < opp_half_threshold);
-            if (in_opp_half) score += WEIGHT_ADVANCED_POSITION;
-            
-            score += WEIGHT_MOBILITY * count_mobility(board, x, y, rows, cols);
-            
-            int nearby_friends = 0;
-            for (int dx = -2; dx <= 2; ++dx) {
-                for (int dy = -2; dy <= 2; ++dy) {
-                    if (dx == 0 && dy == 0) continue;
-                    int nx = x + dx; int ny = y + dy;
-                    if (is_valid_position(nx, ny, rows, cols) && !board[ny][nx].empty() && 
-                        board[ny][nx].at("owner") == MY_SIDE && board[ny][nx].at("side") == "stone") {
-                        nearby_friends++;
-                    }
-                }
-            }
-            score += WEIGHT_FORMATION * nearby_friends;
-            
-        } else {
-            my_rivers++;
-        }
-        
-        if (x >= 4 && x <= 7) {
-            score += WEIGHT_CENTRAL_CONTROL;
-        }
-    }
-    
-    score += WEIGHT_SCORED_STONE * my_scored;
-    score += WEIGHT_NEAR_GOAL_STONE * my_near_goal;
-    score += WEIGHT_RIVER_VALUE * my_rivers;
-    if (my_attackers > 0) score += WEIGHT_DISTANCE * (my_distance_sum / my_attackers);
-    
-    // ===== EVALUATE OPPONENT PIECES =====
-    int opp_scored = 0;
-    int opp_near_goal = 0;
-    int opp_rivers = 0;
-    double opp_distance_sum = 0.0;
-    int opp_attackers = 0;
-    
-    int opp_goal_row = (OPP_SIDE == "circle") ? 2 : rows - 3;
-    
-    for (const auto& [pos, piece] : opp_pieces) {
-        int x = pos.first;
-        int y = pos.second;
-        const string& side = piece.at("side");
-        
-        if (x >= score_cols.front() && x <= score_cols.back() && y == opp_goal_row && side == "stone") {
-            opp_scored++;
-            continue;
-        }
-        
-        if (side == "stone") {
-            int dist = distance_to_goal(x, y, OPP_SIDE, rows, score_cols);
-            opp_distance_sum += dist;
-            opp_attackers++;
-            
-            if (dist <= 1) opp_near_goal++;
-            
-            bool in_my_half = (MY_SIDE == "circle") ? (y < rows / 2) : (y > rows / 2);
-            if (in_my_half) score += WEIGHT_DEFENSIVE;
-            
-        } else {
-            opp_rivers++;
-        }
-    }
-    
-    score -= WEIGHT_SCORED_STONE * opp_scored;
-    score -= WEIGHT_NEAR_GOAL_STONE * opp_near_goal;
-    score -= WEIGHT_RIVER_VALUE * opp_rivers;
-    if (opp_attackers > 0) score -= WEIGHT_DISTANCE * (opp_distance_sum / opp_attackers);
+    // Progressive bonus for nearly winning
+    if (stones == 3) score += SCORE_WEIGHT * 0.5;
+    if (stones == 2) score += SCORE_WEIGHT * 0.2;
     
     return score;
 }
 
-// ====================
-// Move Execution (NEWLY IMPLEMENTED)
-// ====================
-
-void StudentAgent::make_move(Board& board, PieceMap& player_pieces, PieceMap& opponent_pieces,
-                            const Move& move, const string& player) {
+double StudentAgent::evaluate_distances(const Board& board,
+                                       const vector<vector<int>>& dist_grid,
+                                       const string& player,
+                                       int rows, int cols) {
+    double score = 0.0;
+    vector<pair<int, pair<int,int>>> stone_dists; // distance, position
     
-    PieceMap& current_map = (player == MY_SIDE) ? player_pieces : opponent_pieces;
-    PieceMap& other_map = (player == MY_SIDE) ? opponent_pieces : player_pieces;
-    
-    int fx = move.from[0], fy = move.from[1];
-    Piece piece = board[fy][fx];
-    
-    if (move.action == "move") {
-        int tx = move.to[0], ty = move.to[1];
-        board[ty][tx] = piece;
-        board[fy][fx].clear();
-        current_map.erase({fx, fy});
-        current_map[{tx, ty}] = piece;
-    } 
-    else if (move.action == "push") {
-        int tx = move.to[0], ty = move.to[1];
-        int px = move.pushed_to[0], py = move.pushed_to[1];
-        Piece pushed_piece = board[ty][tx];
-        
-        board[py][px] = pushed_piece;
-        board[ty][tx] = piece;
-        board[fy][fx].clear();
-        
-        current_map.erase({fx, fy});
-        current_map[{tx, ty}] = piece;
-        other_map.erase({tx, ty});
-        other_map[{px, py}] = pushed_piece;
-    }
-    else if (move.action == "flip") {
-        if (piece.at("side") == "stone") {
-            board[fy][fx]["side"] = "river";
-            board[fy][fx]["orientation"] = move.orientation;
-            current_map[{fx, fy}]["side"] = "river";
-            current_map[{fx, fy}]["orientation"] = move.orientation;
-        } else {
-            board[fy][fx]["side"] = "stone";
-            board[fy][fx].erase("orientation");
-            current_map[{fx, fy}]["side"] = "stone";
-            current_map[{fx, fy}].erase("orientation");
-        }
-    }
-    else if (move.action == "rotate") {
-        board[fy][fx]["orientation"] = move.orientation;
-        current_map[{fx, fy}]["orientation"] = move.orientation;
-    }
-}
-
-void StudentAgent::undo_move(Board& board, PieceMap& player_pieces, PieceMap& opponent_pieces,
-                            const Move& move, const string& player, 
-                            const Piece& original_from, const Piece& original_to, const Piece& original_pushed) {
-    
-    PieceMap& current_map = (player == MY_SIDE) ? player_pieces : opponent_pieces;
-    PieceMap& other_map = (player == MY_SIDE) ? opponent_pieces : player_pieces;
-    
-    int fx = move.from[0], fy = move.from[1];
-    
-    if (move.action == "move") {
-        int tx = move.to[0], ty = move.to[1];
-        board[fy][fx] = original_from;
-        board[ty][tx] = original_to; // Should be empty
-        current_map[{fx, fy}] = original_from;
-        current_map.erase({tx, ty});
-    }
-    else if (move.action == "push") {
-        int tx = move.to[0], ty = move.to[1];
-        int px = move.pushed_to[0], py = move.pushed_to[1];
-        
-        board[fy][fx] = original_from;
-        board[ty][tx] = original_to; // The pushed piece
-        board[py][px] = original_pushed; // Empty
-        
-        current_map[{fx, fy}] = original_from;
-        current_map.erase({tx, ty});
-        other_map[{tx, ty}] = original_to;
-        other_map.erase({px, py});
-    }
-    else if (move.action == "flip" || move.action == "rotate") {
-        // Just restore the original piece at 'from'
-        board[fy][fx] = original_from;
-        current_map[{fx, fy}] = original_from;
-    }
-}
-
-
-// ====================
-// Minimax Search (MERGED FROM MINIMAX.CPP)
-// ====================
-
-pair<Move, double> StudentAgent::minimax(
-    Board& board,
-    PieceMap& my_pieces,
-    PieceMap& opp_pieces,
-    int depth,
-    const string& current_player,
-    double alpha,
-    double beta,
-    int rows, int cols,
-    set<uint64_t>& position_history,
-    int initial_depth) {
-    
-    // This needs score_cols. We must get it from somewhere.
-    // For now, assume hardcoded 4-7
-    vector<int> score_cols = {4, 5, 6, 7};
-
-    // ===== TERMINAL CONDITIONS =====
-    if (depth == 0) {
-        double eval = evaluate(board, my_pieces, opp_pieces, rows, cols);
-        return {Move{}, eval};
-    }
-    
-    if (is_game_won(my_pieces, MY_SIDE, rows, cols, score_cols)) {
-        return {Move{}, 100000.0 - (initial_depth - depth)}; // Win faster
-    }
-    if (is_game_won(opp_pieces, OPP_SIDE, rows, cols, score_cols)) {
-        return {Move{}, -100000.0 + (initial_depth - depth)}; // Lose slower
-    }
-    
-    uint64_t current_hash = compute_hash(board, rows, cols);
-    if (position_history.count(current_hash)) {
-        return {Move{}, 0.0};  // Draw
-    }
-    
-    // ===== GENERATE AND ORDER MOVES =====
-    bool is_maximizing = (current_player == MY_SIDE);
-    PieceMap& current_pieces = is_maximizing ? my_pieces : opp_pieces;
-    
-    vector<Move> moves = generate_all_moves(board, current_pieces, current_player, rows, cols);
-    
-    if (moves.empty()) {
-        double eval = evaluate(board, my_pieces, opp_pieces, rows, cols);
-        return {Move{}, eval};
-    }
-    
-    // ===== MOVE ORDERING =====
-    auto move_priority = [&](const Move& m) -> int {
-        int priority = 0;
-        if (!m.to.empty()) {
-            int goal_row = is_maximizing ? 
-                ((MY_SIDE == "circle") ? 2 : rows - 3) :
-                ((OPP_SIDE == "circle") ? 2 : rows - 3);
-            
-            if (m.to[1] == goal_row && m.to[0] >= 4 && m.to[0] <= 7) {
-                priority += 1000;
-            } else {
-                int dist = abs(m.to[1] - goal_row);
-                priority += 100 - dist * 10;
-            }
-        }
-        if (m.action == "push") priority += 50;
-        return priority;
-    };
-    
-    sort(moves.begin(), moves.end(), [&](const Move& a, const Move& b) {
-        return move_priority(a) > move_priority(b);
-    });
-    
-    // ===== SEARCH =====
-    Move best_move;
-    double best_score = is_maximizing ? -INF : INF;
-    
-    position_history.insert(current_hash);
-    
-    for (const Move& move : moves) {
-        // Save state
-        Piece saved_from = board[move.from[1]][move.from[0]];
-        Piece saved_to, saved_pushed;
-        
-        if (!move.to.empty() && is_valid_position(move.to[0], move.to[1], rows, cols)) {
-            saved_to = board[move.to[1]][move.to[0]];
-        }
-        if (!move.pushed_to.empty() && is_valid_position(move.pushed_to[0], move.pushed_to[1], rows, cols)) {
-            saved_pushed = board[move.pushed_to[1]][move.pushed_to[0]];
-        }
-        
-        // Apply move
-        make_move(board, my_pieces, opp_pieces, move, current_player);
-        
-        // Recurse
-        string next_player = (current_player == MY_SIDE) ? OPP_SIDE : MY_SIDE;
-        auto [_, eval] = minimax(
-            board, my_pieces, opp_pieces,
-            depth - 1, next_player,
-            alpha, beta, rows, cols,
-            position_history, initial_depth
-        );
-        
-        // Undo move
-        undo_move(board, my_pieces, opp_pieces, move, current_player, 
-                  saved_from, saved_to, saved_pushed);
-        
-        // Update best
-        if (is_maximizing) {
-            if (eval > best_score) {
-                best_score = eval;
-                best_move = move;
-            }
-            alpha = std::max(alpha, eval);
-        } else {
-            if (eval < best_score) {
-                best_score = eval;
-                best_move = move;
-            }
-            beta = std::min(beta, eval);
-        }
-        
-        if (beta <= alpha) {
-            break;
-        }
-    }
-    
-    position_history.erase(current_hash);
-    return {best_move, best_score};
-}
-
-// ====================
-// Main Decision Function (FIXED)
-// ====================
-
-py::dict StudentAgent::choose(
-    const Board& board, int rows, int cols,
-    const vector<int>& score_cols, // Signature fixed
-    float current_player_time, float opponent_time) {
-    (void)score_cols; // currently using hardcoded score cols inside evaluate/minimax
-    (void)opponent_time; // opponent time not used yet
-    
-    // Build piece maps
-    PieceMap my_pieces, opp_pieces;
+    // Collect all stones with distances
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < cols; ++x) {
-            if (!board[y][x].empty()) {
-                const Piece& piece = board[y][x];
-                if (piece.at("owner") == MY_SIDE) {
-                    my_pieces[{x, y}] = piece;
+            if (!board[y][x].empty() && 
+                board[y][x].at("owner") == player && 
+                board[y][x].at("side") == "stone") {
+                stone_dists.push_back({dist_grid[y][x], {x, y}});
+            }
+        }
+    }
+    
+    // Sort by distance
+    sort(stone_dists.begin(), stone_dists.end());
+    
+    // Score closest stones with decreasing weights
+    for (size_t i = 0; i < stone_dists.size() && i < 6; ++i) {
+        int dist = stone_dists[i].first;
+        double weight = 2000.0 / (i + 1); // Decreasing importance
+        score += weight / (dist + 1);
+    }
+    
+    return score;
+}
+
+double StudentAgent::evaluate_mobility(const Board& board,
+                                      const string& player,
+                                      int rows, int cols) {
+    double mobility = 0.0;
+    const vector<pair<int,int>> dirs = {{1,0}, {-1,0}, {0,1}, {0,-1}};
+    
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            if (!board[y][x].empty() && board[y][x].at("owner") == player) {
+                const auto& piece = board[y][x];
+                
+                // Count available moves
+                int move_count = 0;
+                for (auto [dx, dy] : dirs) {
+                    int nx = x + dx, ny = y + dy;
+                    if (in_bounds(nx, ny, rows, cols) && 
+                        board[ny][nx].empty() &&
+                        !is_opponent_score(nx, ny, player, rows, cols)) {
+                        move_count++;
+                    }
+                }
+                
+                // Stones with mobility are more valuable
+                if (piece.at("side") == "stone") {
+                    mobility += move_count * 3.0;
                 } else {
-                    opp_pieces[{x, y}] = piece;
+                    mobility += move_count * 1.5;
                 }
             }
         }
     }
     
-    // Quick tactical checks
-    Move immediate_win = find_immediate_win(board, my_pieces, rows, cols);
-    if (!immediate_win.action.empty()) {
-        // Convert to py::dict and return
-        py::dict move_dict;
-        move_dict["action"] = immediate_win.action;
-        move_dict["from"] = immediate_win.from;
-        move_dict["to"] = immediate_win.to;
-        move_dict["pushed_to"] = immediate_win.pushed_to;
-        move_dict["orientation"] = immediate_win.orientation;
-        return move_dict;
-    }
+    return mobility;
+}
+
+double StudentAgent::evaluate_river_potential(const Board& board,
+                                             const string& player,
+                                             int rows, int cols) {
+    double potential = 0.0;
     
-    Move block_threat = block_immediate_threat(board, my_pieces, opp_pieces, rows, cols);
-    if (!block_threat.action.empty()) {
-        py::dict move_dict;
-        move_dict["action"] = block_threat.action;
-        move_dict["from"] = block_threat.from;
-        move_dict["to"] = block_threat.to;
-        move_dict["pushed_to"] = block_threat.pushed_to;
-        move_dict["orientation"] = block_threat.orientation;
-        return move_dict;
-    }
-    
-    // Determine search depth
-    int depth = MAX_DEPTH_NORMAL;
-    if (current_player_time < TIME_THRESHOLD_FAST) {
-        depth = MAX_DEPTH_FAST;
-    } else if (current_player_time > TIME_THRESHOLD_NORMAL) {
-        depth = MAX_DEPTH_SLOW;
-    }
-    
-    // Add current position to history
-    uint64_t current_hash = compute_hash(board, rows, cols);
-    game_history.insert(current_hash);
-    
-    // Run minimax search
-    Board search_board = board;
-    auto [best_move, _] = minimax(search_board, my_pieces, opp_pieces, 
-                                  depth, MY_SIDE, -INF, INF, rows, cols, 
-                                  game_history, depth);
-    
-    // Fallback
-    if (best_move.action.empty()) {
-        auto all_moves = generate_all_moves(search_board, my_pieces, MY_SIDE, rows, cols);
-        if (!all_moves.empty()) {
-            best_move = all_moves[0];
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            if (!board[y][x].empty() && 
+                board[y][x].at("owner") == player && 
+                board[y][x].at("side") == "river") {
+                
+                // Central rivers are more valuable
+                if (y >= rows/3 && y <= 2*rows/3) {
+                    potential += 30.0;
+                }
+                
+                // Vertical orientation bonus for advancement
+                if (board[y][x].count("orientation") && 
+                    board[y][x].at("orientation") == "vertical") {
+                    potential += 15.0;
+                }
+                
+                // Calculate flow potential
+                auto flow = compute_river_flow(board, x, y, x, y, player, rows, cols);
+                potential += flow.size() * 4.0;
+                
+                // Bonus for rivers near scoring area
+                int score_row = get_score_row(player, rows);
+                int dist_to_score = abs(y - score_row);
+                if (dist_to_score <= 2) {
+                    potential += (3 - dist_to_score) * 10.0;
+                }
+            }
         }
     }
     
-    // Convert final move to py::dict
-    py::dict final_move_dict;
-    final_move_dict["action"] = best_move.action;
-    final_move_dict["from"] = best_move.from;
-    final_move_dict["to"] = best_move.to;
-    final_move_dict["pushed_to"] = best_move.pushed_to;
-    final_move_dict["orientation"] = best_move.orientation;
-    
-    return final_move_dict;
+    return potential;
 }
 
-PYBIND11_MODULE(student_agent, m) { // Module name fixed
-    // The Move class binding isn't strictly needed for C++ -> Python dict return
-    // But we'll leave it in case you want to expose it for other reasons.
+double StudentAgent::evaluate_position(const Board& board,
+                                      const PieceMap& my_pieces,
+                                      const PieceMap& opp_pieces,
+                                      int rows, int cols) {
+    double score = 0.0;
+    
+    // Check win/loss conditions first
+    int my_scoring = count_scoring_stones(board, MY_SIDE, rows, cols);
+    int opp_scoring = count_scoring_stones(board, OPP_SIDE, rows, cols);
+    
+    if (my_scoring >= 4) return 10000000.0;
+    if (opp_scoring >= 4) return -10000000.0;
+    
+    // Scoring evaluation (highest weight)
+    score += evaluate_scoring(board, MY_SIDE, rows, cols);
+    score -= evaluate_scoring(board, OPP_SIDE, rows, cols);
+    
+    // BFS-based distance evaluation
+    auto my_dists = compute_bfs_distances(board, MY_SIDE, rows, cols);
+    auto opp_dists = compute_bfs_distances(board, OPP_SIDE, rows, cols);
+    
+    score += evaluate_distances(board, my_dists, MY_SIDE, rows, cols) * DISTANCE_WEIGHT;
+    score -= evaluate_distances(board, opp_dists, OPP_SIDE, rows, cols) * DISTANCE_WEIGHT;
+    
+    // Mobility and river potential
+    score += evaluate_mobility(board, MY_SIDE, rows, cols) * MOBILITY_WEIGHT;
+    score -= evaluate_mobility(board, OPP_SIDE, rows, cols) * MOBILITY_WEIGHT;
+    
+    score += evaluate_river_potential(board, MY_SIDE, rows, cols) * RIVER_WEIGHT;
+    score -= evaluate_river_potential(board, OPP_SIDE, rows, cols) * RIVER_WEIGHT;
+    
+    // Position gradients for tie-breaking
+    for (const auto& [pos, piece] : my_pieces) {
+        int x = pos.first, y = pos.second;
+        if (y < position_gradients.size() && x < position_gradients[0].size()) {
+            double gradient_score = (MY_SIDE == "circle") ? 
+                position_gradients[y][x] : position_gradients[rows-1-y][x];
+            score += gradient_score * POSITION_WEIGHT;
+        }
+    }
+    
+    for (const auto& [pos, piece] : opp_pieces) {
+        int x = pos.first, y = pos.second;
+        if (y < position_gradients.size() && x < position_gradients[0].size()) {
+            double gradient_score = (OPP_SIDE == "circle") ? 
+                position_gradients[y][x] : position_gradients[rows-1-y][x];
+            score -= gradient_score * POSITION_WEIGHT;
+        }
+    }
+    
+    return score;
+}
+
+// ======================
+// Move Ordering for Better Pruning
+// ======================
+
+vector<pair<double, Move>> StudentAgent::order_moves(const Board& board,
+                                                     const vector<Move>& moves,
+                                                     const string& player,
+                                                     int rows, int cols) {
+    vector<pair<double, Move>> scored_moves;
+    
+    for (const auto& move : moves) {
+        double priority = 0.0;
+        
+        // Highest priority: moves to scoring area
+        if (move.action == "move" && move.to.size() >= 2) {
+            int tx = move.to[0], ty = move.to[1];
+            if (is_score_area(tx, ty, player, rows, cols)) {
+                priority = 100000.0;
+            } else {
+                // Distance-based priority
+                int score_row = get_score_row(player, rows);
+                int dist = abs(ty - score_row) + abs(tx - 5); // Distance to center of scoring
+                priority = 1000.0 / (dist + 1);
+            }
+        }
+        
+        // Push moves that advance position
+        if (move.action == "push") {
+            priority = 500.0;
+            // Extra bonus for pushing opponent pieces away
+            if (move.to.size() >= 2) {
+                int tx = move.to[0], ty = move.to[1];
+                if (!board[ty][tx].empty() && board[ty][tx].at("owner") != player) {
+                    priority += 200.0;
+                }
+            }
+        }
+        
+        // Flips and rotates have lower priority
+        if (move.action == "flip") priority += 20.0;
+        if (move.action == "rotate") priority += 10.0;
+        
+        scored_moves.push_back({priority, move});
+    }
+    
+    // Sort by priority (descending)
+    sort(scored_moves.begin(), scored_moves.end(),
+         [](const auto& a, const auto& b) { return a.first > b.first; });
+    
+    return scored_moves;
+}
+
+// ======================
+// Tactical Analysis
+// ======================
+
+Move StudentAgent::find_winning_move(const Board& board,
+                                    const string& player,
+                                    int rows, int cols) {
+    auto moves = generate_all_moves(board, player, rows, cols);
+    
+    for (const auto& move : moves) {
+        if (move.action == "move" && move.to.size() >= 2) {
+            int tx = move.to[0], ty = move.to[1];
+            int fx = move.from[0], fy = move.from[1];
+            
+            if (is_score_area(tx, ty, player, rows, cols) &&
+                !board[fy][fx].empty() &&
+                board[fy][fx].at("side") == "stone") {
+                
+                // Simulate and check for win
+                Board test_board = board;
+                test_board[ty][tx] = test_board[fy][fx];
+                test_board[fy][fx].clear();
+                
+                if (count_scoring_stones(test_board, player, rows, cols) >= 4) {
+                    return move;
+                }
+            }
+        }
+    }
+    
+    return Move();
+}
+
+Move StudentAgent::block_threat(const Board& board,
+                               const string& player,
+                               int rows, int cols) {
+    string opponent = (player == "circle") ? "square" : "circle";
+    
+    // Find opponent's winning move
+    Move opp_win = find_winning_move(board, opponent, rows, cols);
+    if (opp_win.action.empty()) return Move();
+    
+    // Generate blocking moves
+    auto my_moves = generate_all_moves(board, player, rows, cols);
+    
+    // Priority 1: Occupy the target cell
+    for (const auto& move : my_moves) {
+        if (move.action == "move" && move.to.size() >= 2) {
+            if (move.to[0] == opp_win.to[0] && move.to[1] == opp_win.to[1]) {
+                return move;
+            }
+        }
+    }
+    
+    // Priority 2: Push the threatening piece
+    for (const auto& move : my_moves) {
+        if (move.action == "push" && move.to.size() >= 2) {
+            if (move.to[0] == opp_win.from[0] && move.to[1] == opp_win.from[1]) {
+                return move;
+            }
+        }
+    }
+    
+    // Priority 3: Block with a river
+    for (const auto& move : my_moves) {
+        if (move.action == "flip" && move.orientation != "") {
+            // Check if flipping to river would block
+            int x = move.from[0], y = move.from[1];
+            for (auto [dx, dy] : vector<pair<int,int>>{{1,0}, {-1,0}, {0,1}, {0,-1}}) {
+                int nx = x + dx, ny = y + dy;
+                if (nx == opp_win.from[0] && ny == opp_win.from[1]) {
+                    return move;
+                }
+            }
+        }
+    }
+    
+    return Move();
+}
+
+// ======================
+// Move Application
+// ======================
+
+bool StudentAgent::apply_move(Board& board, const Move& move,
+                             const string& player, int rows, int cols) {
+    if (move.action == "move") {
+        if (move.from.size() < 2 || move.to.size() < 2) return false;
+        int fx = move.from[0], fy = move.from[1];
+        int tx = move.to[0], ty = move.to[1];
+        
+        board[ty][tx] = board[fy][fx];
+        board[fy][fx].clear();
+        return true;
+    }
+    else if (move.action == "push") {
+        if (move.from.size() < 2 || move.to.size() < 2 || move.pushed_to.size() < 2) return false;
+        int fx = move.from[0], fy = move.from[1];
+        int tx = move.to[0], ty = move.to[1];
+        int px = move.pushed_to[0], py = move.pushed_to[1];
+        
+        Piece pusher = board[fy][fx];
+        board[py][px] = board[ty][tx];
+        
+        // River becomes stone after push
+        if (pusher.at("side") == "river") {
+            pusher["side"] = "stone";
+            pusher.erase("orientation");
+        }
+        
+        board[ty][tx] = pusher;
+        board[fy][fx].clear();
+        return true;
+    }
+    else if (move.action == "flip") {
+        if (move.from.size() < 2) return false;
+        int x = move.from[0], y = move.from[1];
+        
+        if (board[y][x].at("side") == "stone") {
+            board[y][x]["side"] = "river";
+            board[y][x]["orientation"] = move.orientation;
+        } else {
+            board[y][x]["side"] = "stone";
+            board[y][x].erase("orientation");
+        }
+        return true;
+    }
+    else if (move.action == "rotate") {
+        if (move.from.size() < 2) return false;
+        int x = move.from[0], y = move.from[1];
+        board[y][x]["orientation"] = move.orientation;
+        return true;
+    }
+    
+    return false;
+}
+
+void StudentAgent::undo_move(Board& board, const Move& move,
+                            const string& player,
+                            const Piece& orig_from,
+                            const Piece& orig_to,
+                            const Piece& orig_pushed) {
+    if (move.action == "move") {
+        int fx = move.from[0], fy = move.from[1];
+        int tx = move.to[0], ty = move.to[1];
+        
+        board[fy][fx] = orig_from;
+        if (orig_to.empty()) {
+            board[ty][tx].clear();
+        } else {
+            board[ty][tx] = orig_to;
+        }
+    }
+    else if (move.action == "push") {
+        int fx = move.from[0], fy = move.from[1];
+        int tx = move.to[0], ty = move.to[1];
+        int px = move.pushed_to[0], py = move.pushed_to[1];
+        
+        board[fy][fx] = orig_from;
+        board[ty][tx] = orig_to;
+        board[py][px].clear();
+    }
+    else if (move.action == "flip" || move.action == "rotate") {
+        int x = move.from[0], y = move.from[1];
+        board[y][x] = orig_from;
+    }
+}
+
+// ======================
+// Minimax with Alpha-Beta and Transposition Table
+// ======================
+
+pair<Move, double> StudentAgent::minimax_ab(Board& board,
+                                           int depth,
+                                           bool is_max,
+                                           double alpha,
+                                           double beta,
+                                           int rows, int cols,
+                                           double time_limit) {
+    // Check transposition table
+    uint64_t hash = compute_zobrist_hash(board, rows, cols);
+    
+    // Use transposition table for non-root nodes
+    if (depth > 0 && transposition_table.count(hash)) {
+        TTEntry& entry = transposition_table[hash];
+        if (entry.depth >= depth) {
+            if (entry.flag == 0) { // Exact score
+                return {entry.best_move, entry.score};
+            }
+            if (entry.flag == 1 && entry.score > alpha) { // Lower bound
+                alpha = entry.score;
+            }
+            if (entry.flag == 2 && entry.score < beta) { // Upper bound  
+                beta = entry.score;
+            }
+            if (alpha >= beta) {
+                return {entry.best_move, entry.score};
+            }
+        }
+    }
+    
+    // Terminal evaluation
+    if (depth == 0) {
+        PieceMap my_pieces, opp_pieces;
+        build_piece_maps(board, my_pieces, opp_pieces, rows, cols);
+        double eval = evaluate_position(board, my_pieces, opp_pieces, rows, cols);
+        return {Move(), eval};
+    }
+    
+    string current_player = is_max ? MY_SIDE : OPP_SIDE;
+    auto moves = generate_all_moves(board, current_player, rows, cols);
+    
+    if (moves.empty()) {
+        PieceMap my_pieces, opp_pieces;
+        build_piece_maps(board, my_pieces, opp_pieces, rows, cols);
+        double eval = evaluate_position(board, my_pieces, opp_pieces, rows, cols);
+        return {Move(), eval};
+    }
+    
+    // Order moves for better alpha-beta pruning
+    auto scored_moves = order_moves(board, moves, current_player, rows, cols);
+    
+    // Beam search at higher depths
+    int max_moves = scored_moves.size();
+    if (depth >= 3) {
+        max_moves = std::min(MAX_BEAM_WIDTH, (int)scored_moves.size());
+    }
+    
+    Move best_move;
+    double best_value = is_max ? -1e9 : 1e9;
+    int flag = 0; // Exact by default
+    
+    for (int i = 0; i < max_moves; ++i) {
+        const Move& move = scored_moves[i].second;
+        
+        // Save original state
+        Piece orig_from, orig_to, orig_pushed;
+        if (!move.from.empty() && move.from.size() >= 2) {
+            orig_from = board[move.from[1]][move.from[0]];
+        }
+        if (!move.to.empty() && move.to.size() >= 2) {
+            orig_to = board[move.to[1]][move.to[0]];
+        }
+        if (!move.pushed_to.empty() && move.pushed_to.size() >= 2) {
+            orig_pushed = board[move.pushed_to[1]][move.pushed_to[0]];
+        }
+        
+        // Apply move
+        if (!apply_move(board, move, current_player, rows, cols)) {
+            continue;
+        }
+        
+        // Check for immediate win
+        int stones = count_scoring_stones(board, current_player, rows, cols);
+        if (stones >= 4) {
+            undo_move(board, move, current_player, orig_from, orig_to, orig_pushed);
+            double win_value = is_max ? 10000000.0 : -10000000.0;
+            
+            // Store exact win in transposition table
+            transposition_table[hash] = {move, win_value, depth, 0};
+            return {move, win_value};
+        }
+        
+        // Recursion
+        auto [_, value] = minimax_ab(board, depth - 1, !is_max, alpha, beta, rows, cols, time_limit);
+        
+        // Undo move
+        undo_move(board, move, current_player, orig_from, orig_to, orig_pushed);
+        
+        // Update best move and bounds
+        if (is_max) {
+            if (value > best_value) {
+                best_value = value;
+                best_move = move;
+            }
+            alpha = std::max(alpha, best_value);
+            if (best_value >= beta) {
+                flag = 1; // Lower bound (fail-high)
+                break;
+            }
+        } else {
+            if (value < best_value) {
+                best_value = value;
+                best_move = move;
+            }
+            beta = std::min(beta, best_value);
+            if (best_value <= alpha) {
+                flag = 2; // Upper bound (fail-low)
+                break;
+            }
+        }
+    }
+    
+    // Store in transposition table
+    if (transposition_table.size() < 100000) { // Limit table size
+        transposition_table[hash] = {best_move, best_value, depth, flag};
+    }
+    
+    return {best_move, best_value};
+}
+
+// ======================
+// Main Decision Function
+// ======================
+
+Move StudentAgent::choose(const Board& board, int rows, int cols,
+                         const vector<int>& last_move,
+                         float current_player_time, float opponent_time) {
+    auto start_time = std::chrono::steady_clock::now();
+    
+    move_count++;
+    
+    // Immediate tactical checks
+    Move win_move = find_winning_move(board, MY_SIDE, rows, cols);
+    if (!win_move.action.empty()) {
+        return win_move;
+    }
+    
+    Move block_move = block_threat(board, MY_SIDE, rows, cols);
+    if (!block_move.action.empty()) {
+        return block_move;
+    }
+    
+    // Adaptive depth control based on time and game phase
+    int depth = 3;
+    if (current_player_time < 3.0) {
+        depth = 1; // Panic mode
+    } else if (current_player_time < 8.0) {
+        depth = 2; // Fast mode
+    } else if (current_player_time < 20.0) {
+        depth = 3; // Normal mode
+    } else if (move_count < 15) {
+        depth = 4; // Deep opening analysis
+    } else if (move_count > ENDGAME_MOVES) {
+        depth = 2; // Speed up endgame
+    } else {
+        // Mid-game: balance based on position complexity
+        int my_stones = count_scoring_stones(board, MY_SIDE, rows, cols);
+        int opp_stones = count_scoring_stones(board, OPP_SIDE, rows, cols);
+        
+        if (my_stones >= 2 || opp_stones >= 2) {
+            depth = 4; // Critical phase
+        }
+    }
+    
+    // Avoid repetition
+    uint64_t hash = compute_zobrist_hash(board, rows, cols);
+    if (game_history.count(hash) > 0 && move_count < ENDGAME_MOVES) {
+        // Try different evaluation to avoid loops
+        depth = std::max(1, depth - 1);
+        transposition_table.clear(); // Reset for fresh evaluation
+    }
+    game_history.insert(hash);
+    
+    // Time allocation
+    double time_for_move = std::min(current_player_time / 3.0, 15.0);
+    
+    // Run minimax search
+    Board search_board = board;
+    auto [best_move, best_score] = minimax_ab(search_board, depth, true, 
+                                              -1e9, 1e9, rows, cols, time_for_move);
+    
+    // Fallback if no valid move found
+    if (best_move.action.empty()) {
+        auto all_moves = generate_all_moves(board, MY_SIDE, rows, cols);
+        if (!all_moves.empty()) {
+            auto scored = order_moves(board, all_moves, MY_SIDE, rows, cols);
+            if (!scored.empty()) {
+                best_move = scored[0].second;
+            }
+        }
+    }
+    
+    // Track timing
+    auto end_time = std::chrono::steady_clock::now();
+    std::chrono::duration<double> diff = end_time - start_time;
+    total_time_used += diff.count();
+    
+    // Debug output (optional)
+    if (move_count % 10 == 0) {
+        std::cout << "Move " << move_count << ": depth=" << depth 
+                  << ", time=" << diff.count() << "s"
+                  << ", eval=" << best_score << std::endl;
+    }
+    
+    return best_move;
+}
+
+// ======================
+// Python Bindings
+// ======================
+
+PYBIND11_MODULE(student_agent_module, m) {
     py::class_<Move>(m, "Move")
         .def(py::init<>())
         .def_readwrite("action", &Move::action)
-        .def_readwrite("from_pos", &Move::from) // Using different names to avoid python keywords
+        .def_readwrite("from_pos", &Move::from)
         .def_readwrite("to_pos", &Move::to)
         .def_readwrite("pushed_to", &Move::pushed_to)
         .def_readwrite("orientation", &Move::orientation);
     
     py::class_<StudentAgent>(m, "StudentAgent")
         .def(py::init<string>())
-        .def("choose", &StudentAgent::choose); // This now matches the signature
+        .def("choose", &StudentAgent::choose);
 }
