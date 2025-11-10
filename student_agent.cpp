@@ -1,7 +1,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 #include "student_agent.hpp" // Main header
-// Note: We no longer include minimax.hpp here!
+#include <iostream> // For logging
 
 // --- Namespaces ---
 using namespace std;
@@ -31,12 +31,22 @@ Move StudentAgent::choose(const Board& board,
                           float current_player_time, 
                           float opponent_time) 
 {
-    // --- TT: Clear the table for the new turn ---
+    // --- Reset logging variables (from friend's code) ---
+    this->nodes_visited = 0; 
+    this->internal_nodes_visited = 0;
+    this->beta_cutoffs = 0;
+    this->alpha_updates = 0;
+    this->time_in_evaluate_ms = std::chrono::duration<double, std::milli>::zero();
+    this->time_in_movegen_ms = std::chrono::duration<double, std::milli>::zero();
+    this->root_move_logs.clear();
+    
+    // --- Clear Transposition Table for the new turn ---
     this->transposition_table.clear();
 
-    // 1. Initialize Heuristics (if board size changed)
+    // 1. Initialize Heuristic Grids (if board size changed)
     if (this->distance_grid_circle.empty() || this->distance_grid_circle.size() != rows) {
         generate_distance_grids(rows, cols, score_cols);
+        generate_gradient_grids(rows, cols, score_cols); // <-- NEW
     }
 
     // 2. Setup
@@ -75,7 +85,7 @@ Move StudentAgent::choose(const Board& board,
         if (best_move.action == "move") {
             pair<int, int> from = {best_move.from[0], best_move.from[1]};
             pair<int, int> to   = {best_move.to[0], best_move.to[1]};
-            if(in_bounds(from.first, from.second, cols, rows)) {
+            if(in_bounds(from.first, from.second, cols, rows) && in_bounds(to.first, to.second, cols, rows)) {
                 Piece piece_to_move = next_board_state[from.second][from.first];
                 next_board_state[to.second][to.first] = piece_to_move;
                 next_board_state[from.second][from.first].clear();
@@ -84,7 +94,7 @@ Move StudentAgent::choose(const Board& board,
             pair<int, int> from = {best_move.from[0], best_move.from[1]};
             pair<int, int> to   = {best_move.to[0],   best_move.to[1]};
             pair<int, int> pushed_to = {best_move.pushed_to[0], best_move.pushed_to[1]};
-            if(in_bounds(from.first, from.second, cols, rows) && in_bounds(to.first, to.second, cols, rows)) {
+            if(in_bounds(from.first, from.second, cols, rows) && in_bounds(to.first, to.second, cols, rows) && in_bounds(pushed_to.first, pushed_to.second, cols, rows)) {
                 Piece pushing_piece = next_board_state[from.second][from.first];
                 Piece pushed_piece  = next_board_state[to.second][to.first];
                 next_board_state[pushed_to.second][pushed_to.first] = pushed_piece;
@@ -124,8 +134,8 @@ Move StudentAgent::choose(const Board& board,
 // --- Zobrist Helper Implementations ---
 
 int StudentAgent::get_piece_index(const Piece& piece) {
-    const string& owner = piece.at("owner");
-    const string& side = piece_is_stone(piece) ? "stone" : "river";
+    const string& owner = piece_owner(piece); // Use helper
+    const string& side = piece_is_stone(piece) ? "stone" : "river"; // Use helper
     if (owner == "circle") {
         if (side == "stone") return 0;
         if (piece.find("orientation") == piece.end() || piece.at("orientation") == "horizontal") return 1;
@@ -154,8 +164,8 @@ uint64_t StudentAgent::calculate_zobrist_hash(const Board& board, int rows, int 
         for (int x = 0; x < cols; ++x) {
             if (!board[y][x].empty()) {
                 int square_index = y * cols + x;
-                int piece_index = get_piece_index(board[y][x]);
                 if (square_index < zobrist_table.size()) {
+                    int piece_index = get_piece_index(board[y][x]);
                     hash ^= zobrist_table[square_index][piece_index];
                 }
             }

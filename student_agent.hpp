@@ -9,6 +9,7 @@
 #include <cstdint> 
 #include <random>  
 #include <unordered_map> 
+#include <chrono> // <-- Added for logging
 
 // --- Type Definitions ---
 using Piece = std::map<std::string, std::string>;
@@ -22,6 +23,14 @@ struct Move {
     std::vector<int> to;
     std::vector<int> pushed_to;
     std::string orientation;
+
+    // Add a simple equality operator for TT and killer moves
+    bool operator==(const Move& o) const {
+        if (action != o.action || from != o.from || to != o.to) return false;
+        if (action == "push") return pushed_to == o.pushed_to;
+        if (action == "flip") return orientation == o.orientation;
+        return true;
+    }
 };
 
 // --- TT Types ---
@@ -34,13 +43,20 @@ struct TTEntry {
     NodeType type;
 };
 
-// --- NEW: Helper Function Declarations ---
-// (These are now visible to student_agent.cpp)
+// --- NEW: Logging struct from friend's code ---
+struct RootMoveLog {
+    Move mv;
+    double eval;
+};
 
+// --- Helper Function Declarations ---
 bool in_bounds(int x, int y, int cols, int rows);
 bool piece_is_river(const Piece &p);
 bool piece_is_stone(const Piece &p);
-// ... (other helpers are already class members or only used in minimax.cpp)
+const std::string piece_owner(const Piece &p);
+const std::string piece_orientation(const Piece &p);
+bool is_my_score_cell(int x, int y, const std::string& player, int rows, const std::vector<int>& score_cols);
+bool is_opponent_score_cell(int x, int y, const std::string& player, int rows, const std::vector<int>& score_cols);
 
 
 // --- Agent Class Definition ---
@@ -55,7 +71,7 @@ public:
                 float current_player_time, 
                 float opponent_time);
 
-// Make members public for minimax.cpp to access them
+// Make members public for minimax.cpp to access
 // private: 
     // --- Member Variables ---
     std::string MY_SIDE;
@@ -63,12 +79,24 @@ public:
     
     std::vector<std::vector<uint64_t>> zobrist_table;
     std::set<uint64_t> game_history_hashes;
-    std::mt19937_64 rng;
+    std::mt19937_64 rng; 
 
+    // Dynamic heuristic grids
     std::vector<std::vector<int>> distance_grid_circle;
     std::vector<std::vector<int>> distance_grid_square;
+    std::vector<std::vector<double>> gradient_circle; // <-- NEW
+    std::vector<std::vector<double>> gradient_square; // <-- NEW
 
     std::unordered_map<uint64_t, TTEntry> transposition_table;
+
+    // --- NEW: Logging members from friend's code ---
+    uint64_t nodes_visited;
+    uint64_t internal_nodes_visited;
+    uint64_t beta_cutoffs;
+    uint64_t alpha_updates;
+    std::chrono::duration<double, std::milli> time_in_evaluate_ms;
+    std::chrono::duration<double, std::milli> time_in_movegen_ms;
+    std::vector<RootMoveLog> root_move_logs;
 
     // --- Core AI Functions (Declarations only) ---
     std::pair<Move, double> minimax(
@@ -108,6 +136,7 @@ public:
     std::vector<std::vector<int>> run_bfs(
         int rows, int cols, const std::vector<std::pair<int, int>>& start_nodes
     );
+    void generate_gradient_grids(int rows, int cols, const std::vector<int>& score_cols); // <-- NEW
 };
 
 #endif // STUDENT_AGENT_HPP

@@ -812,7 +812,7 @@ class BaseAgent(ABC):
 
 # ==================== STUDENT AGENT IMPLEMENTATION ====================
 
-class SoniAgent(BaseAgent):
+class StudentAgent(BaseAgent):
     """
     Student Agent Implementation
     
