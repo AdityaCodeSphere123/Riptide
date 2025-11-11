@@ -18,7 +18,7 @@
 using namespace std;
 
 // --- Constants ---
-const int BRANCHING_FACTOR_LIMIT = 50;
+const int BRANCHING_FACTOR_LIMIT = 200;
 const double EPS = 1e-9;
 
 // --- EPOCH Caching System ---
@@ -52,21 +52,16 @@ bool in_bounds(int x, int y, int cols, int rows) {
     return x >= 0 && x < cols && y >= 0 && y < rows;
 }
 bool piece_is_river(const Piece &p) {
-    auto it = p.find("side");
-    return it != p.end() && it->second == "river";
+    return !p.empty() && p.side == 1;
 }
 bool piece_is_stone(const Piece &p) {
-    auto it = p.find("side");
-    if (it == p.end()) return true; // Default to stone
-    return it->second == "stone";
+    return !p.empty() && p.side == 0;
 }
-const string piece_owner(const Piece &p) {
-    auto it = p.find("owner");
-    return (it != p.end()) ? it->second : string();
+const std::string piece_owner(const Piece &p) {
+    return owner_code_to_str(p.owner);
 }
-const string piece_orientation(const Piece &p) {
-    auto it = p.find("orientation");
-    return (it != p.end()) ? it->second : string();
+const std::string piece_orientation(const Piece &p) {
+    return orientation_code_to_str(p.orientation);
 }
 bool is_my_score_cell(int x, int y, const string& player, int rows, const vector<int>& score_cols) {
     if (score_cols.empty() || x < score_cols.front() || x > score_cols.back()) return false;
@@ -111,29 +106,39 @@ namespace {
     }
 
     static double river_lane_gain_from_cell_nocache(
-        const Board& board, int rx, int ry, const string& owner,
-        const vector<vector<int>>& dist_grid,
-        int rows, int cols, const vector<int>& score_cols)
+        const Board& board, int rx, int ry, const std::string& owner,
+        const std::vector<std::vector<int>>& dist_grid,
+        int rows, int cols, const std::vector<int>& score_cols,
+        const Piece* override_piece = nullptr, int ox = -1, int oy = -1)
     {
         if (!in_bounds(rx, ry, cols, rows)) return 0.0;
-        const auto& cell0 = board[ry][rx];
+
+        // helper to get a reference to cell, using override when coordinates match
+        auto get_cell_at = [&](int x, int y) -> const Piece& {
+            if (override_piece && x == ox && y == oy) return *override_piece;
+            return board[y][x];
+        };
+
+        const auto& cell0 = get_cell_at(rx, ry);
         if (cell0.empty() || piece_is_stone(cell0)) return 0.0;
-        queue<pair<int,int>> q;
-        unordered_set<uint64_t> seen;
+
+        std::queue<std::pair<int,int>> q;
+        std::unordered_set<uint64_t> seen;
         q.push({rx,ry}); seen.insert(packXY(rx,ry));
         double acc = 0.0;
+
         while(!q.empty()){
             auto [cx, cy] = q.front(); q.pop();
-            const Piece& cell = board[cy][cx];
+            const Piece& cell = get_cell_at(cx, cy);
             if (cell.empty() || piece_is_stone(cell)) continue;
-            const string ori = piece_orientation(cell);
+            const std::string ori = piece_orientation(cell);
             for (int branch=0; branch<2; ++branch){
                 int dx = (ori=="horizontal") ? (branch==0? 1:-1) : 0;
                 int dy = (ori=="horizontal") ? 0 : (branch==0? 1:-1);
                 int x = cx + dx, y = cy + dy;
                 while (in_bounds(x,y,cols,rows)) {
                     if (is_opponent_score_cell(x,y,owner,rows,score_cols)) break;
-                    const auto& nxt = board[y][x];
+                    const auto& nxt = get_cell_at(x,y);
                     if (nxt.empty()) {
                         acc += dv_cell(dist_grid, x, y);
                         if (is_my_score_cell(x,y,owner,rows,score_cols)) acc += 2.0;
@@ -152,16 +157,25 @@ namespace {
         return acc;
     }
 
+    // It still uses the cache for the normal case (no override). If an override is provided,
+    // bypass the cache and call the nocache version directly.
     static double river_lane_gain_from_cell(
-        const Board& board, int rx, int ry, const string& owner,
-        const vector<vector<int>>& dist_grid,
-        int rows, int cols, const vector<int>& score_cols)
+        const Board& board, int rx, int ry, const std::string& owner,
+        const std::vector<std::vector<int>>& dist_grid,
+        int rows, int cols, const std::vector<int>& score_cols,
+        const Piece* override_piece = nullptr, int ox = -1, int oy = -1)
     {
+        // If an override is requested, bypass cache because cached value depends on board state.
+        if (override_piece != nullptr) {
+            return river_lane_gain_from_cell_nocache(board, rx, ry, owner, dist_grid, rows, cols, score_cols, override_piece, ox, oy);
+        }
+
         uint64_t key = (packXY(rx,ry) ^ (owner[0]=='c' ? 0x9e3779b97f4a7c15ULL : 0x85ebca6bUL));
         auto& cache = (owner=="circle") ? cache_lane_gain_circle : cache_lane_gain_square;
         auto it = cache.find(key);
         if (it!=cache.end() && it->second.epoch==EPOCH) return it->second.val;
-        double v = river_lane_gain_from_cell_nocache(board, rx, ry, owner, dist_grid, rows, cols, score_cols);
+
+        double v = river_lane_gain_from_cell_nocache(board, rx, ry, owner, dist_grid, rows, cols, score_cols, nullptr, -1, -1);
         cache[key] = {EPOCH, v};
         return v;
     }
@@ -328,16 +342,20 @@ namespace {
     }
 
     static double hypothetical_river_lane_gain_here(const Board& board,
-        int x, int y, const string& owner, const string& orientation,
-        const vector<vector<int>>& dist_grid,
-        int rows, int cols, const vector<int>& score_cols)
+        int x, int y, const std::string& owner, const std::uint8_t& orientation,
+        const std::vector<std::vector<int>>& dist_grid,
+        int rows, int cols, const std::vector<int>& score_cols)
     {
-        if (orientation.empty() || !in_bounds(x,y,cols,rows)) return 0.0;
-        Board tmp = board;
-        Piece p = tmp[y][x];
-        p["side"] = "river"; p["owner"] = owner; p["orientation"] = orientation;
-        tmp[y][x] = p;
-        return river_lane_gain_from_cell_nocache(tmp, x, y, owner, dist_grid, rows, cols, score_cols);
+        if (orientation == 0 || !in_bounds(x,y,cols,rows)) return 0.0;
+
+        // prepare override piece for that single cell
+        Piece override_p;
+        set_piece_owner(override_p, owner);      
+        set_piece_side(override_p, "river");      
+        set_piece_orientation(override_p, orientation);
+
+        // call nocache with override pointer (bypasses board copy and caching)
+        return river_lane_gain_from_cell_nocache(board, x, y, owner, dist_grid, rows, cols, score_cols, &override_p, x, y);
     }
 
     static bool opp_horiz_beam_targets_cell(const Board& board,
@@ -739,8 +757,8 @@ double StudentAgent::fast_move_score(const Move& m,
         if (opp_has_horiz_run2_near_my_band_at(tx, ty))
             score += Wt.plug_opp_beam_bonus;
         if (inb(sx,sy) && !cell_at(sx,sy).empty() && piece_is_river(cell_at(sx,sy))) {
-            const string ori = piece_orientation(cell_at(sx,sy));
-            if (!ori.empty()) {
+            const uint8_t ori = cell_at(sx,sy).orientation;
+            if (ori != 0) {
                 double before = hypothetical_river_lane_gain_here(board, sx, sy, owner, ori, my_dist_grid, rows, cols, score_cols);
                 double after  = hypothetical_river_lane_gain_here(board, tx, ty, owner, ori, my_dist_grid, rows, cols, score_cols);
                 score += (after - before) * Wt.river_move_gain;
@@ -796,21 +814,21 @@ double StudentAgent::fast_move_score(const Move& m,
         if (piece_is_stone(p)) {
             bool in_def_band = (owner == "circle") ? (y >= DEFENSE_ROW) : (y <= DEFENSE_ROW);
             double lane_gain = 0.0;
-            if (!m.orientation.empty()) {
+            if (m.orientation != 0) {
                 lane_gain = hypothetical_river_lane_gain_here(board, x, y, owner, m.orientation, my_dist_grid, rows, cols, score_cols);
             }
             double def_boost = (owner=="circle" ? 1.3 : 1.0);
             double val = (in_def_band ? Wt.flip_to_river_defender*def_boost : Wt.flip_to_river_attacker) + lane_gain * Wt.river_flip_gain;
             int oppRow = opp_score_row(owner, rows);
-            if (m.orientation=="horizontal" && (y==oppRow-1 || y==oppRow+1) && (is_side_edge_col(x)))
+            if (m.orientation==1 && (y==oppRow-1 || y==oppRow+1) && (is_side_edge_col(x)))
                 val += Wt.flip_horiz_near_band_edges;
-            if (m.orientation=="horizontal" && opp_horiz_beam_targets_cell(board, x, y, owner, rows, cols)) {
+            if (m.orientation==1 && opp_horiz_beam_targets_cell(board, x, y, owner, rows, cols)) {
                 val += Wt.anti_beam_convert_bonus;
             }
             return val;
         } else {
-            const string ori = piece_orientation(p);
-            double old_lane = ori.empty() ? 0.0 : hypothetical_river_lane_gain_here(board, x, y, owner, ori, my_dist_grid, rows, cols, score_cols);
+            const uint8_t ori = p.orientation;
+            double old_lane = ori == 0 ? 0.0 : hypothetical_river_lane_gain_here(board, x, y, owner, ori, my_dist_grid, rows, cols, score_cols);
             return my_gradient[y][x] * Wt.flip_to_stone_value - 0.5 * old_lane;
         }
     }
@@ -821,13 +839,13 @@ double StudentAgent::fast_move_score(const Move& m,
         if (!inb(x,y) || board[y][x].empty()) return score;
         const Piece& p = board[y][x];
         if (!piece_is_river(p)) return score;
-        const string old_ori = piece_orientation(p);
-        const string new_ori = m.orientation;
-        if (!old_ori.empty() && !new_ori.empty()) {
+        const uint8_t old_ori = p.orientation;
+        const uint8_t new_ori = m.orientation;
+        if (old_ori != 0 && new_ori != 0) {
             double before = hypothetical_river_lane_gain_here(board, x, y, owner, old_ori, my_dist_grid, rows, cols, score_cols);
             double after  = hypothetical_river_lane_gain_here(board, x, y, owner, new_ori, my_dist_grid, rows, cols, score_cols);
             score += (after - before) * Wt.river_rotate_gain;
-            if (new_ori=="horizontal") {
+            if (new_ori==1) {
                 auto is_our_horiz = [&](int xx){ if (!inb(xx,y)) return false;
                     const auto& q=board[y][xx]; return !q.empty() && piece_owner(q)==owner
                         && piece_is_river(q) && piece_orientation(q)=="horizontal"; };
@@ -835,7 +853,7 @@ double StudentAgent::fast_move_score(const Move& m,
                     score += Wt.rotate_join_bonus;
             }
         }
-        if (owner=="circle" && is_in_score_cols_anon(x, score_cols) && in_my_band(y) && new_ori=="vertical")
+        if (owner=="circle" && is_in_score_cols_anon(x, score_cols) && in_my_band(y) && new_ori==2)
             score += 2.0;
         return score;
     }
@@ -887,29 +905,136 @@ pair<Move,double> StudentAgent::minimax(
     starts.reserve(owner_pieces.size());
     for (const auto &pr : owner_pieces) starts.push_back(pr.first);
     
+    // ---------- TWO-PASS MOVE FILTERING: cheap first, full score second ----------
     vector<ScoredMove> smoves;
     smoves.reserve(256);
     const vector<pair<int,int>> DIRS = {{1,0},{-1,0},{0,1},{0,-1}};
-    
+
     auto move_gen_start = chrono::high_resolution_clock::now();
 
-    // --- (Move generation is identical to friend's, but uses 'this->fast_move_score') ---
+    // Cheap move container (first pass)
+    struct Cheap { double c; Move mv; Tactic t; };
+    vector<Cheap> cheap;
+    cheap.reserve(512);
+
+    // cheap scoring helpers (very cheap, avoid board copies / heavy helpers)
+    const auto& my_dist_grid_local = (owner == "circle") ? this->distance_grid_circle : this->distance_grid_square;
+    const auto& opp_dist_grid_local = (owner == "circle") ? this->distance_grid_square : this->distance_grid_circle;
+    const auto& my_gradient_local = (owner == "circle") ? this->gradient_circle : this->gradient_square;
+
+    // very small fast-weight constants (only for cheap ordering)
+    const double C_PROGRESS = 6.0;     // match fast_move_score progress weight
+    const double C_POS_GRAD = 0.6;     // small positional tie-breaker
+    const double C_PUSH_BONUS = 8.0;   // encourage pushes (cheap)
+    const double C_GOAL_BIG = 8000.0;  // huge for goal destinations
+
+    // generate moves but only compute a very cheap score
     for (const auto &start : starts) {
         if (owner_pieces.find(start) == owner_pieces.end()) continue;
         int x = start.first, y = start.second;
         const Piece &piece = owner_pieces.at(start);
-        string side_type = piece_is_stone(piece) ? "stone" : "river";
+        bool isStone = piece_is_stone(piece);
+        string side_type = isStone ? "stone" : "river";
+
+
+        // helper lambda to compute cheap move score for a move candidate
+        auto cheap_push_move = [&](const Move &mv, Tactic tac) {
+            double cheap_score = 0.0;
+            // distance delta using precomputed simple grids (cheap)
+            if (!mv.from.empty() && !mv.to.empty()) {
+                int sx = mv.from[0], sy = mv.from[1], tx = mv.to[0], ty = mv.to[1];
+                if (in_bounds(sx, sy, cols, rows) && in_bounds(tx, ty, cols, rows)) {
+                    double dd = (double)(my_dist_grid_local[sy][sx] - my_dist_grid_local[ty][tx]);
+                    cheap_score += dd * C_PROGRESS;
+                    // gradient small tie-break
+                    cheap_score += (my_gradient_local[ty][tx] - my_gradient_local[sy][sx]) * C_POS_GRAD;
+                }
+            }
+            // push-specific cheap bonus
+            if (mv.action == "push") {
+                // reward pushing opponent pieces cheaply
+                if (!mv.to.empty() && in_bounds(mv.to[0], mv.to[1], cols, rows)) {
+                    const Piece &pushed = board[mv.to[1]][mv.to[0]];
+                    if (!pushed.empty() && piece_owner(pushed) != owner) cheap_score += C_PUSH_BONUS;
+                }
+                // large bonus if final landing is a scoring cell for us (cheap check)
+                if (!mv.pushed_to.empty() && is_my_score_cell(mv.pushed_to[0], mv.pushed_to[1], owner, rows, score_cols)) cheap_score += C_GOAL_BIG;
+            }
+            // big direct goal move
+            if (mv.action == "move" && !mv.to.empty() && is_my_score_cell(mv.to[0], mv.to[1], owner, rows, score_cols)) cheap_score += C_GOAL_BIG;
+            // flip/rotate tiny constant bias to allow some of them through
+            if (mv.action == "flip" || mv.action == "rotate") cheap_score += 1.0;
+            cheap.push_back({cheap_score, mv, tac});
+        };
         for (auto [dx,dy] : DIRS) {
             int nx = x + dx, ny = y + dy;
             if (!in_bounds(nx, ny, cols, rows)) continue;
             if (is_opponent_score_cell(nx, ny, owner, rows, score_cols)) continue;
+
+            // case: destination empty -> simple move
             if (board[ny][nx].empty()) {
-                Move cur = {"move", {x,y}, {nx,ny}, {}, ""};
-                smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
+                Move cur = {"move", {x,y}, {nx,ny}, {}, 0};
+                cheap_push_move(cur, classify_move(cur, owner, rows, score_cols));
             } else {
                 const Piece &adj_piece = board[ny][nx];
                 if (side_type == "stone") {
                     if (piece_is_river(adj_piece)) {
+                        // enumerate river-chain landing targets (same as before)
+                        unordered_set<uint64_t> vis, evaluated_destinations, queued;
+                        queue<pair<int,int>> q; q.push({nx,ny}); queued.insert(packXY(nx,ny));
+                        while (!q.empty()) {
+                            auto [x1,y1] = q.front(); q.pop();
+                            uint64_t pk = packXY(x1,y1);
+                            if (vis.count(pk)) continue;
+                            vis.insert(pk);
+                            const auto& cell = board[y1][x1];
+                            if (cell.empty() || !piece_is_river(cell)) continue;
+                            const string orientation = piece_orientation(cell);
+                            for (int b=0;b<2;++b){
+                                int fdx = (orientation=="horizontal") ? (b==0?1:-1) : 0;
+                                int fdy = (orientation=="horizontal") ? 0 : (b==0?1:-1);
+                                int cx = x1 + fdx, cy = y1 + fdy;
+                                while (in_bounds(cx, cy, cols, rows)) {
+                                    if (cx == x && cy == y) { cx += fdx; cy += fdy; continue; }
+                                    if (is_opponent_score_cell(cx, cy, owner, rows, score_cols)) break;
+                                    const auto &next_cell = board[cy][cx];
+                                    if (next_cell.empty()) {
+                                        uint64_t dk = packXY(cx,cy);
+                                        if (!evaluated_destinations.count(dk)) {
+                                            evaluated_destinations.insert(dk);
+                                            Move cur = {"move", {x,y}, {cx,cy}, {}, 0};
+                                            cheap_push_move(cur, classify_move(cur, owner, rows, score_cols));
+                                        }
+                                        cx += fdx; cy += fdy;
+                                    } else {
+                                        if (piece_is_river(next_cell)) {
+                                            uint64_t rk = packXY(cx,cy);
+                                            if (!vis.count(rk) && !queued.count(rk)) { q.push({cx,cy}); queued.insert(rk); }
+                                            break;
+                                        } else break;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // simple stone push (one cell)
+                        int nx2 = x + 2*dx, ny2 = y + 2*dy;
+                        if (!in_bounds(nx2, ny2, cols, rows) || !board[ny2][nx2].empty() || is_opponent_score_cell(nx, ny, owner, rows, score_cols)) {
+                            // invalid push, skip
+                        } else {
+                            const Piece &pushed_piece = board[ny][nx];
+                            if (!pushed_piece.empty()) {
+                                string pushed_owner = piece_owner(pushed_piece);
+                                if (!is_opponent_score_cell(nx2, ny2, pushed_owner, rows, score_cols)) {
+                                    Move cur = {"push", {x,y}, {nx,ny}, {nx2,ny2}, 0};
+                                    cheap_push_move(cur, classify_move(cur, owner, rows, score_cols));
+                                }
+                            }
+                        }
+                    }
+                } else { // side_type == river
+                    if (piece_is_river(board[ny][nx])) {
+                        // river moves: chain of rivers possible
                         unordered_set<uint64_t> vis, evaluated_destinations, queued;
                         queue<pair<int,int>> q; q.push({nx,ny}); queued.insert(packXY(nx,ny));
                         while (!q.empty()) {
@@ -931,8 +1056,8 @@ pair<Move,double> StudentAgent::minimax(
                                         uint64_t dk = packXY(cx,cy);
                                         if (!evaluated_destinations.count(dk)) {
                                             evaluated_destinations.insert(dk);
-                                            Move cur = {"move", {x,y}, {cx,cy}, {}, ""};
-                                            smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
+                                            Move cur = {"move", {x,y}, {cx,cy}, {}, 0};
+                                            cheap_push_move(cur, classify_move(cur, owner, rows, score_cols));
                                         }
                                         cx += fdx; cy += fdy;
                                     } else {
@@ -946,53 +1071,7 @@ pair<Move,double> StudentAgent::minimax(
                             }
                         }
                     } else {
-                        int nx2 = x + 2*dx, ny2 = y + 2*dy;
-                        if (!in_bounds(nx2, ny2, cols, rows) || !board[ny2][nx2].empty() || is_opponent_score_cell(nx, ny, owner, rows, score_cols)) continue;
-                        const Piece &pushed_piece = board[ny][nx];
-                        if (pushed_piece.empty()) continue;
-                        string pushed_owner = piece_owner(pushed_piece);
-                        if (is_opponent_score_cell(nx2, ny2, pushed_owner, rows, score_cols)) continue;
-                        Move cur = {"push", {x,y}, {nx,ny}, {nx2,ny2}, ""};
-                        smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
-                    }
-                } else { 
-                    if (piece_is_river(board[ny][nx])) {
-                         unordered_set<uint64_t> vis, evaluated_destinations, queued;
-                        queue<pair<int,int>> q; q.push({nx,ny}); queued.insert(packXY(nx,ny));
-                        while (!q.empty()) {
-                            auto [x1,y1] = q.front(); q.pop();
-                            uint64_t pk = packXY(x1,y1);
-                            if (vis.count(pk)) continue;
-                            vis.insert(pk);
-                            const auto& cell = board[y1][x1];
-                            if (cell.empty() || !piece_is_river(cell)) continue;
-                            const string orientation = piece_orientation(cell);
-                            for (int b=0;b<2;++b){
-                                int fdx = (orientation=="horizontal") ? (b==0?1:-1) : 0, fdy = (orientation=="horizontal") ? 0 : (b==0?1:-1);
-                                int cx = x1 + fdx, cy = y1 + fdy;
-                                while (in_bounds(cx, cy, cols, rows)) {
-                                    if (cx == x && cy == y) { cx += fdx; cy += fdy; continue; }
-                                    if (is_opponent_score_cell(cx, cy, owner, rows, score_cols)) break;
-                                    const auto &next_cell = board[cy][cx];
-                                    if (next_cell.empty()) {
-                                        uint64_t dk = packXY(cx,cy);
-                                        if (!evaluated_destinations.count(dk)) {
-                                            evaluated_destinations.insert(dk);
-                                            Move cur = {"move", {x,y}, {cx,cy}, {}, ""};
-                                            smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
-                                        }
-                                        cx += fdx; cy += fdy;
-                                    } else {
-                                        if (piece_is_river(next_cell)) {
-                                            uint64_t rk = packXY(cx,cy);
-                                            if (!vis.count(rk) && !queued.count(rk)) { q.push({cx,cy}); queued.insert(rk); }
-                                            break;
-                                        } else break;
-                                    }
-                                }
-                            }
-                        }
-                    } else {
+                        // river pushing a stone (throw): enumerate landing spots (same as before)
                         unordered_set<uint64_t> landing_spots, visited_rivers;
                         queue<pair<int, int>> q; q.push({nx, ny}); visited_rivers.insert(packXY(nx, ny));
                         const Piece &pushed_piece_check = board[ny][nx];
@@ -1028,31 +1107,62 @@ pair<Move,double> StudentAgent::minimax(
                                     continue;
                                 }
                             }
-                            Move cur = {"push", {x, y}, {nx, ny}, {final_x, final_y}, ""};
-                            smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
+                            Move cur = {"push", {x, y}, {nx, ny}, {final_x, final_y}, 0};
+                            cheap_push_move(cur, classify_move(cur, owner, rows, score_cols));
                         }
                     }
                 }
             }
         }
-        if (side_type == "stone") {
-            Move curH = {"flip", {x,y}, {x,y}, {}, "horizontal"};
-            smoves.push_back({this->fast_move_score(curH, board, owner, rows, cols, score_cols), classify_move(curH, owner, rows, score_cols), curH});
-            Move curV = {"flip", {x,y}, {x,y}, {}, "vertical"};
-            smoves.push_back({this->fast_move_score(curV, board, owner, rows, cols, score_cols), classify_move(curV, owner, rows, score_cols), curV});
+
+        // also add flips / rotates (cheap)
+        if (isStone) {
+            Move curH = {"flip", {x,y}, {x,y}, {}, 1};
+            cheap_push_move(curH, classify_move(curH, owner, rows, score_cols));
+            Move curV = {"flip", {x,y}, {x,y}, {}, 2};
+            cheap_push_move(curV, classify_move(curV, owner, rows, score_cols));
         } else {
-            Move cur = {"flip", {x,y}, {x,y}, {}, ""};
-            smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
+            Move cur = {"flip", {x,y}, {x,y}, {}, 0};
+            cheap_push_move(cur, classify_move(cur, owner, rows, score_cols));
+            uint8_t new_orientation = (piece_orientation(piece) == "horizontal") ? 2 : 1;
+            Move rcur = {"rotate", {x,y}, {x,y}, {}, new_orientation};
+            cheap_push_move(rcur, classify_move(rcur, owner, rows, score_cols));
         }
-        if (side_type == "river") {
-            string new_orientation = (piece_orientation(piece) == "horizontal") ? "vertical" : "horizontal";
-            Move cur = {"rotate", {x,y}, {x,y}, {}, new_orientation};
-            smoves.push_back({this->fast_move_score(cur, board, owner, rows, cols, score_cols), classify_move(cur, owner, rows, score_cols), cur});
+    }
+
+    // first-pass selection: keep top M cheap moves
+    int M = std::min((int)cheap.size(), 4 * BRANCHING_FACTOR_LIMIT);
+    if (M < (int)cheap.size()) {
+        // partial select descending by cheap.c
+        std::nth_element(cheap.begin(), cheap.begin() + M, cheap.end(), [](const Cheap &A, const Cheap &B){
+            return A.c > B.c;
+        });
+
+        // ensure we don't drop GOAL or BIG_PUSH moves accidentally: count extras needed
+        int extras = 0;
+        for (int i = M; i < (int)cheap.size(); ++i) {
+            if (cheap[i].t == GOAL || cheap[i].t == BIG_PUSH) ++extras;
         }
+        if (extras > 0) {
+            int newM = std::min((int)cheap.size(), M + extras);
+            std::nth_element(cheap.begin(), cheap.begin() + newM, cheap.end(), [](const Cheap &A, const Cheap &B){
+                return A.c > B.c;
+            });
+            M = newM;
+        }
+        cheap.resize(M);
+    }
+
+    // second pass: compute full (expensive) fast_move_score only for selected moves
+    smoves.reserve(cheap.size());
+    for (auto &c : cheap) {
+        double full_s = this->fast_move_score(c.mv, board, owner, rows, cols, score_cols);
+        smoves.push_back({full_s, c.t, c.mv});
     }
 
     auto move_gen_end = chrono::high_resolution_clock::now();
     this->time_in_movegen_ms += (move_gen_end - move_gen_start);
+
 
     // --- MOVE ORDERING ---
     if (tt_it != this->transposition_table.end()) {
@@ -1076,11 +1186,27 @@ pair<Move,double> StudentAgent::minimax(
         return A.s > B.s;
     };
     
-    int K = (depth <= search_depth - 2) ? BRANCHING_FACTOR_LIMIT : (int)smoves.size();
+    // depth = current node depth, search_depth = starting depth
+    int plyFromRoot = search_depth - depth; // 0 = root, 1 = one ply below root, ...
+    int K;
+
+    // keep more moves near root, progressively fewer deeper
+    if (plyFromRoot <= 0) {
+        K = (int)smoves.size();                // root: keep all (or could set a large cap)
+    } else if (plyFromRoot == 1) {
+        K = std::min((int)smoves.size(), BRANCHING_FACTOR_LIMIT);   // shallow: keep BF_LIMIT
+    } else if (plyFromRoot == 2) {
+        K = std::min((int)smoves.size(), BRANCHING_FACTOR_LIMIT / 2);
+    } else {
+        // deeper: aggressively reduce, but keep at least 6 moves
+        K = std::min((int)smoves.size(), std::max(6, BRANCHING_FACTOR_LIMIT / 4));
+    }
+
     if (K < (int)smoves.size()) {
-        nth_element(smoves.begin(), smoves.begin()+K, smoves.end(), cmp);
+        std::nth_element(smoves.begin(), smoves.begin() + K, smoves.end(), cmp);
         smoves.resize(K);
     }
+
     sort(smoves.begin(), smoves.end(), cmp);
 
     // --- MINIMAX SEARCH ---
@@ -1110,8 +1236,8 @@ pair<Move,double> StudentAgent::minimax(
                 eval = minimax(board, my_pieces, opp_pieces, depth - 1, (owner == MY_SIDE) ? OPP_SIDE : MY_SIDE, alpha, beta, history, search_depth, rows, cols, score_cols).second;
                 pushed_player_pieces.erase(pushed_to); owner_pieces.erase(to); pushed_player_pieces[to] = orig_to; owner_pieces[from] = orig_from;
                 board[from.second][from.first] = orig_from; board[to.second][to.first] = orig_to; board[pushed_to.second][pushed_to.first].clear();
-            } else { 
-                Piece flipped_piece = orig_from; flipped_piece["side"] = "stone"; flipped_piece.erase("orientation");
+            } else {
+                Piece flipped_piece = orig_from; flipped_piece.side = 0; flipped_piece.orientation = 0;
                 board[pushed_to.second][pushed_to.first] = orig_to; board[to.second][to.first] = flipped_piece; board[from.second][from.first].clear();
                 owner_pieces.erase(from); pushed_player_pieces.erase(to); owner_pieces[to] = flipped_piece; pushed_player_pieces[pushed_to] = orig_to;
                 eval = minimax(board, my_pieces, opp_pieces, depth - 1, (owner == MY_SIDE) ? OPP_SIDE : MY_SIDE, alpha, beta, history, search_depth, rows, cols, score_cols).second;
@@ -1121,15 +1247,15 @@ pair<Move,double> StudentAgent::minimax(
         }        
         else if (cur.action == "flip") {
             pair<int, int> from = {cur.from[0], cur.from[1]}; Piece o = board[from.second][from.first]; Piece f = o;
-            if (piece_is_river(o)) { f["side"] = "stone"; f.erase("orientation"); }
-            else { f["orientation"] = cur.orientation; f["side"] = "river"; }
+            if (piece_is_river(o)) { f.side = 0; f.orientation = 0; }
+            else { f.orientation = cur.orientation; f.side = 1; }
             board[from.second][from.first] = f; owner_pieces[from] = f;
             eval = minimax(board, my_pieces, opp_pieces, depth - 1, (owner == MY_SIDE) ? OPP_SIDE : MY_SIDE, alpha, beta, history, search_depth, rows, cols, score_cols).second;
             board[from.second][from.first] = o; owner_pieces[from] = o;
         }
         else if (cur.action == "rotate") {
             pair<int, int> from = {cur.from[0], cur.from[1]}; Piece o = board[from.second][from.first]; Piece r = o;
-            r["orientation"] = cur.orientation; board[from.second][from.first] = r; owner_pieces[from] = r;
+            r.orientation = cur.orientation; board[from.second][from.first] = r; owner_pieces[from] = r;
             eval = minimax(board, my_pieces, opp_pieces, depth - 1, (owner == MY_SIDE) ? OPP_SIDE : MY_SIDE, alpha, beta, history, search_depth, rows, cols, score_cols).second;
             board[from.second][from.first] = o; owner_pieces[from] = o;
         }
@@ -1181,8 +1307,8 @@ pair<Move,double> StudentAgent::minimax(
                     eval = evaluate(board, my_pieces, opp_pieces, rows, cols, score_cols);
                     pushed_player_pieces.erase(pushed_to); owner_pieces.erase(to); pushed_player_pieces[to] = orig_to; owner_pieces[from] = orig_from;
                     board[from.second][from.first] = orig_from; board[to.second][to.first] = orig_to; board[pushed_to.second][pushed_to.first].clear();
-                } else { 
-                    Piece flipped_piece = orig_from; flipped_piece["side"] = "stone"; flipped_piece.erase("orientation");
+                } else {
+                    Piece flipped_piece = orig_from; flipped_piece.side = 0; flipped_piece.orientation = 0;
                     board[pushed_to.second][pushed_to.first] = orig_to; board[to.second][to.first] = flipped_piece; board[from.second][from.first].clear();
                     owner_pieces.erase(from); pushed_player_pieces.erase(to); owner_pieces[to] = flipped_piece; pushed_player_pieces[pushed_to] = orig_to;
                     eval = evaluate(board, my_pieces, opp_pieces, rows, cols, score_cols);
@@ -1191,14 +1317,14 @@ pair<Move,double> StudentAgent::minimax(
                 }
             } else if (cur.action == "flip") {
                 pair<int, int> from = {cur.from[0], cur.from[1]}; Piece o = board[from.second][from.first]; Piece f = o;
-                if (piece_is_river(o)) { f["side"] = "stone"; f.erase("orientation"); }
-                else { f["orientation"] = cur.orientation; f["side"] = "river"; }
+                if (piece_is_river(o)) { f.side = 0; f.orientation = 0; }
+                else { f.orientation = cur.orientation; f.side = 1; }
                 board[from.second][from.first] = f; owner_pieces[from] = f;
                 eval = evaluate(board, my_pieces, opp_pieces, rows, cols, score_cols);
                 board[from.second][from.first] = o; owner_pieces[from] = o;
             } else if (cur.action == "rotate") {
                 pair<int, int> from = {cur.from[0], cur.from[1]}; Piece o = board[from.second][from.first]; Piece r = o;
-                r["orientation"] = cur.orientation; board[from.second][from.first] = r; owner_pieces[from] = r;
+                r.orientation = cur.orientation; board[from.second][from.first] = r; owner_pieces[from] = r;
                 eval = evaluate(board, my_pieces, opp_pieces, rows, cols, score_cols);
                 board[from.second][from.first] = o; owner_pieces[from] = o;
             }

@@ -12,7 +12,17 @@
 #include <chrono> // <-- Added for logging
 
 // --- Type Definitions ---
-using Piece = std::map<std::string, std::string>;
+struct Piece {
+    // owner: 0 = none/empty, 1 = circle, 2 = square
+    uint8_t owner = 0;
+    // side: 0 = stone, 1 = river
+    uint8_t side = 0;
+    // orientation: 0 = none, 1 = horizontal, 2 = vertical
+    uint8_t orientation = 0;
+    // compat methods used by existing code
+    bool empty() const { return owner == 0; }
+    void clear() { owner = 0; side = 0; orientation = 0; }
+};
 using PieceMap = std::map<std::pair<int, int>, Piece>;
 using Board = std::vector<std::vector<Piece>>;
 
@@ -22,7 +32,7 @@ struct Move {
     std::vector<int> from;
     std::vector<int> to;
     std::vector<int> pushed_to;
-    std::string orientation;
+    std::uint8_t orientation;
 
     // Add a simple equality operator for TT and killer moves
     bool operator==(const Move& o) const {
@@ -57,7 +67,31 @@ const std::string piece_owner(const Piece &p);
 const std::string piece_orientation(const Piece &p);
 bool is_my_score_cell(int x, int y, const std::string& player, int rows, const std::vector<int>& score_cols);
 bool is_opponent_score_cell(int x, int y, const std::string& player, int rows, const std::vector<int>& score_cols);
+inline uint8_t owner_str_to_code(const std::string &s) {
+    if (s == "circle") return 1;
+    if (s == "square") return 2;
+    return 0;
+}
+inline std::string owner_code_to_str(uint8_t c) {
+    if (c == 1) return "circle";
+    if (c == 2) return "square";
+    return std::string();
+}
+inline uint8_t orientation_str_to_code(const std::string &s) {
+    if (s == "horizontal") return 1;
+    if (s == "vertical") return 2;
+    return 0;
+}
+inline std::string orientation_code_to_str(uint8_t o) {
+    if (o == 1) return "horizontal";
+    if (o == 2) return "vertical";
+    return std::string();
+}
 
+// convenience setters used in many places
+inline void set_piece_owner(Piece &p, const std::string &owner) { p.owner = owner_str_to_code(owner); }
+inline void set_piece_side(Piece &p, const std::string &side_str) { p.side = (side_str == "river") ? 1 : 0; }
+inline void set_piece_orientation(Piece &p, const std::uint8_t &ori) { p.orientation = ori; }
 
 // --- Agent Class Definition ---
 class StudentAgent {

@@ -41,7 +41,7 @@ Move StudentAgent::choose(const Board& board,
     this->root_move_logs.clear();
     
     // --- Clear Transposition Table for the new turn ---
-    this->transposition_table.clear();
+    // this->transposition_table.clear();
 
     // 1. Initialize Heuristic Grids (if board size changed)
     if (this->distance_grid_circle.empty() || this->distance_grid_circle.size() != rows) {
@@ -59,7 +59,7 @@ Move StudentAgent::choose(const Board& board,
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < cols; ++x) {
             if (!board[y][x].empty()) {
-                (board[y][x].at("owner") == this->MY_SIDE ? my_pieces : opp_pieces)[{x, y}] = board[y][x];
+                (piece_owner(board[y][x]) == this->MY_SIDE ? my_pieces : opp_pieces)[{x, y}] = board[y][x];
             }
         }
     }
@@ -99,8 +99,8 @@ Move StudentAgent::choose(const Board& board,
                 Piece pushed_piece  = next_board_state[to.second][to.first];
                 next_board_state[pushed_to.second][pushed_to.first] = pushed_piece;
                 if (piece_is_river(pushing_piece)) {
-                    pushing_piece["side"] = "stone";
-                    pushing_piece.erase("orientation");
+                    pushing_piece.side = 0;          // stone
+                    pushing_piece.orientation = 0;   // no orientation
                 }
                 next_board_state[to.second][to.first] = pushing_piece;
                 next_board_state[from.second][from.first].clear();
@@ -110,17 +110,17 @@ Move StudentAgent::choose(const Board& board,
             if(in_bounds(from.first, from.second, cols, rows)) {
                 Piece& piece_to_flip = next_board_state[from.second][from.first];
                 if (piece_is_river(piece_to_flip)) {
-                    piece_to_flip["side"] = "stone";
-                    piece_to_flip.erase("orientation");
+                    piece_to_flip.side = 0;
+                    piece_to_flip.orientation = 0;
                 } else {
-                    piece_to_flip["side"] = "river";
-                    piece_to_flip["orientation"] = best_move.orientation;
+                    piece_to_flip.side = 1;
+                    piece_to_flip.orientation = best_move.orientation;
                 }
             }
         } else if (best_move.action == "rotate") {
             pair<int, int> from = {best_move.from[0], best_move.from[1]};
             if(in_bounds(from.first, from.second, cols, rows)) {
-                next_board_state[from.second][from.first]["orientation"] = best_move.orientation;
+                next_board_state[from.second][from.first].orientation = best_move.orientation;
             }
         }
     }
@@ -134,17 +134,24 @@ Move StudentAgent::choose(const Board& board,
 // --- Zobrist Helper Implementations ---
 
 int StudentAgent::get_piece_index(const Piece& piece) {
-    const string& owner = piece_owner(piece); // Use helper
-    const string& side = piece_is_stone(piece) ? "stone" : "river"; // Use helper
-    if (owner == "circle") {
-        if (side == "stone") return 0;
-        if (piece.find("orientation") == piece.end() || piece.at("orientation") == "horizontal") return 1;
-        return 2; // Circle River Vertical
-    } else { // Square
-        if (side == "stone") return 3;
-        if (piece.find("orientation") == piece.end() || piece.at("orientation") == "horizontal") return 4;
-        return 5; // Square River Vertical
+    // mapping to 6 piece types used for zobrist:
+    // 0: circle stone
+    // 1: circle river horizontal (or river w/ default horizontal)
+    // 2: circle river vertical
+    // 3: square stone
+    // 4: square river horizontal
+    // 5: square river vertical
+    if (piece.owner == 1) { // circle
+        if (piece.side == 0) return 0; // stone
+        if (piece.orientation == 2) return 2; // vertical
+        return 1; // horizontal (or default)
+    } else if (piece.owner == 2) { // square
+        if (piece.side == 0) return 3;
+        if (piece.orientation == 2) return 5;
+        return 4;
     }
+    // empty or unknown -> return a safe index (shouldn't be used)
+    return 0;
 }
 
 void StudentAgent::initialize_zobrist_table(int max_rows, int max_cols) {
@@ -176,6 +183,20 @@ uint64_t StudentAgent::calculate_zobrist_hash(const Board& board, int rows, int 
 
 // --- PYBIND11 Module Definition ---
 PYBIND11_MODULE(student_agent_module, m) {
+    
+    // --- ADD THIS BLOCK ---
+    // This exposes the Piece struct to Python
+    py::class_<Piece>(m, "Piece")
+        .def(py::init<>()) // Exposes the default constructor: Piece()
+        .def_readwrite("owner", &Piece::owner) // Expose 'owner'
+        .def_readwrite("side", &Piece::side)   // Expose 'side'
+        .def_readwrite("orientation", &Piece::orientation) // Expose 'orientation'
+        .def("empty", &Piece::empty) // Expose the .empty() method
+        .def("clear", &Piece::clear); // Expose the .clear() method
+    // --- END OF BLOCK TO ADD ---
+
+
+    // Your existing Move binding (unchanged)
     py::class_<Move>(m, "Move")
         .def(py::init<>()) 
         .def_readwrite("action", &Move::action)
@@ -184,6 +205,7 @@ PYBIND11_MODULE(student_agent_module, m) {
         .def_readwrite("pushed_to", &Move::pushed_to)
         .def_readwrite("orientation", &Move::orientation);
 
+    // Your existing StudentAgent binding (unchanged)
     py::class_<StudentAgent>(m, "StudentAgent")
         .def(py::init<std::string>())
         .def("choose", &StudentAgent::choose);
