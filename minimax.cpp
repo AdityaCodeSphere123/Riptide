@@ -44,7 +44,7 @@ struct MoveKeyHash { size_t operator()(const MoveKey& k) const {
     h = h*1315423911u + (k.fx<<1) ^ (k.fy<<3) ^ (k.tx<<5) ^ (k.ty<<7) ^ (k.px<<9) ^ (k.py<<11);
     return h;
 }};
-static std::unordered_map<MoveKey,int,MoveKeyHash> HISTORY;
+static unordered_map<MoveKey,int,MoveKeyHash> HISTORY;
 
 
 // --- Helper Functions (Global) ---
@@ -60,19 +60,19 @@ bool piece_is_stone(const Piece &p) {
     if (it == p.end()) return true; // Default to stone
     return it->second == "stone";
 }
-const std::string piece_owner(const Piece &p) {
+const string piece_owner(const Piece &p) {
     auto it = p.find("owner");
-    return (it != p.end()) ? it->second : std::string();
+    return (it != p.end()) ? it->second : string();
 }
-const std::string piece_orientation(const Piece &p) {
+const string piece_orientation(const Piece &p) {
     auto it = p.find("orientation");
-    return (it != p.end()) ? it->second : std::string();
+    return (it != p.end()) ? it->second : string();
 }
-bool is_my_score_cell(int x, int y, const string& player, int rows, const std::vector<int>& score_cols) {
+bool is_my_score_cell(int x, int y, const string& player, int rows, const vector<int>& score_cols) {
     if (score_cols.empty() || x < score_cols.front() || x > score_cols.back()) return false;
     return (player == "circle") ? (y == 2) : (y == rows - 3);
 }
-bool is_opponent_score_cell(int x, int y, const string& player, int rows, const std::vector<int>& score_cols) {
+bool is_opponent_score_cell(int x, int y, const string& player, int rows, const vector<int>& score_cols) {
     if (score_cols.empty() || x < score_cols.front() || x > score_cols.back()) return false;
     return (player == "circle") ? (y == rows - 3) : (y == 2);
 }
@@ -86,7 +86,7 @@ namespace {
     }
     inline int top_score_row() { return 2; }
     inline int bottom_score_row(int rows) { return rows - 3; }
-    inline bool is_in_score_cols_anon(int x, const std::vector<int>& score_cols) {
+    inline bool is_in_score_cols_anon(int x, const vector<int>& score_cols) {
         if (score_cols.empty()) return false;
         return x >= score_cols.front() && x <= score_cols.back();
     }
@@ -95,7 +95,7 @@ namespace {
         if (me == "circle") return (y >= gy && y <= gy + 2);
         return (y <= gy && y >= gy - 2);
     }
-    inline bool is_center_cols(int x, const std::vector<int>& score_cols){ 
+    inline bool is_center_cols(int x, const vector<int>& score_cols){ 
         if (score_cols.size() < 4) return false;
         return x==score_cols[1] || x==score_cols[2]; 
     }
@@ -105,28 +105,28 @@ namespace {
     inline int own_score_row(const string& who, int rows){
         return (who=="circle") ? top_score_row() : bottom_score_row(rows);
     }
-    static inline double dv_cell(const std::vector<std::vector<int>>& grid, int x, int y) {
+    static inline double dv_cell(const vector<vector<int>>& grid, int x, int y) {
         // Replaced static table with live calculation
         return 1.0 / (1.0 + grid[y][x]);
     }
 
     static double river_lane_gain_from_cell_nocache(
-        const Board& board, int rx, int ry, const std::string& owner,
-        const std::vector<std::vector<int>>& dist_grid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        const Board& board, int rx, int ry, const string& owner,
+        const vector<vector<int>>& dist_grid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         if (!in_bounds(rx, ry, cols, rows)) return 0.0;
         const auto& cell0 = board[ry][rx];
         if (cell0.empty() || piece_is_stone(cell0)) return 0.0;
-        std::queue<std::pair<int,int>> q;
-        std::unordered_set<uint64_t> seen;
+        queue<pair<int,int>> q;
+        unordered_set<uint64_t> seen;
         q.push({rx,ry}); seen.insert(packXY(rx,ry));
         double acc = 0.0;
         while(!q.empty()){
             auto [cx, cy] = q.front(); q.pop();
             const Piece& cell = board[cy][cx];
             if (cell.empty() || piece_is_stone(cell)) continue;
-            const std::string ori = piece_orientation(cell);
+            const string ori = piece_orientation(cell);
             for (int branch=0; branch<2; ++branch){
                 int dx = (ori=="horizontal") ? (branch==0? 1:-1) : 0;
                 int dy = (ori=="horizontal") ? 0 : (branch==0? 1:-1);
@@ -153,9 +153,9 @@ namespace {
     }
 
     static double river_lane_gain_from_cell(
-        const Board& board, int rx, int ry, const std::string& owner,
-        const std::vector<std::vector<int>>& dist_grid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        const Board& board, int rx, int ry, const string& owner,
+        const vector<vector<int>>& dist_grid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         uint64_t key = (packXY(rx,ry) ^ (owner[0]=='c' ? 0x9e3779b97f4a7c15ULL : 0x85ebca6bUL));
         auto& cache = (owner=="circle") ? cache_lane_gain_circle : cache_lane_gain_square;
@@ -167,9 +167,9 @@ namespace {
     }
 
     static double river_lane_potential(
-        const Board& board, const std::string& owner,
-        const std::vector<std::vector<int>>& dist_grid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        const Board& board, const string& owner,
+        const vector<vector<int>>& dist_grid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         double total = 0.0;
         for (int y = 0; y < rows; ++y) {
@@ -185,11 +185,11 @@ namespace {
 
     static int min_reachable_opp_goal_dist_from_nocache(
         const Board& board, int sx, int sy,
-        const std::vector<std::vector<int>>& oppDistGrid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        const vector<vector<int>>& oppDistGrid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         int best = oppDistGrid[sy][sx];
-        const std::vector<std::pair<int, int>> DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        const vector<pair<int, int>> DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         for (int k=0;k<4;++k) {
             int nx = sx + DIRS[k].first, ny = sy + DIRS[k].second;
             if (!in_bounds(nx,ny,cols,rows)) continue;
@@ -198,8 +198,8 @@ namespace {
                 if (cand < best) best = cand;
             }
         }
-        std::unordered_set<uint64_t> seen_river, queued_river;
-        std::queue<pair<int,int>> q;
+        unordered_set<uint64_t> seen_river, queued_river;
+        queue<pair<int,int>> q;
         for (int k=0;k<4;++k) {
             int nx = sx + DIRS[k].first, ny = sy + DIRS[k].second;
             if (!in_bounds(nx,ny,cols,rows)) continue;
@@ -244,8 +244,8 @@ namespace {
 
     static int min_reachable_opp_goal_dist_from(
         const Board& board, int sx, int sy,
-        const std::vector<std::vector<int>>& oppDistGrid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        const vector<vector<int>>& oppDistGrid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         uint64_t key = packXY(sx,sy);
         auto it = cache_min_opp_goal_dist.find(key);
@@ -257,7 +257,7 @@ namespace {
 
     struct BeamStats { int total = 0, near_band_edges = 0, run2plus = 0, border_count = 0; };
     static BeamStats beam_stats_for_owner(const Board& board,
-        const string& owner, int rows, int cols, const std::vector<int>& score_cols)
+        const string& owner, int rows, int cols, const vector<int>& score_cols)
     {
         BeamStats bs;
         int oppRow = opp_score_row(owner, rows);
@@ -286,7 +286,7 @@ namespace {
     }
 
     static array<int,3> vertical_feeder_obstacles(const Board& board,
-        const string& owner, int rows, int cols, const std::vector<int>& score_cols)
+        const string& owner, int rows, int cols, const vector<int>& score_cols)
     {
         array<int,3> cnt{0,0,0};
         int targetRow = opp_score_row(owner, rows);
@@ -311,8 +311,8 @@ namespace {
     }
 
     static array<int,9> distance_histogram(const Board& board,
-        const string& owner, const std::vector<std::vector<int>>& dist_grid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        const string& owner, const vector<vector<int>>& dist_grid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         array<int,9> h{}; h.fill(0);
         for (int y=0;y<rows;++y){
@@ -328,9 +328,9 @@ namespace {
     }
 
     static double hypothetical_river_lane_gain_here(const Board& board,
-        int x, int y, const std::string& owner, const std::string& orientation,
-        const std::vector<std::vector<int>>& dist_grid,
-        int rows, int cols, const std::vector<int>& score_cols)
+        int x, int y, const string& owner, const string& orientation,
+        const vector<vector<int>>& dist_grid,
+        int rows, int cols, const vector<int>& score_cols)
     {
         if (orientation.empty() || !in_bounds(x,y,cols,rows)) return 0.0;
         Board tmp = board;
@@ -341,7 +341,7 @@ namespace {
     }
 
     static bool opp_horiz_beam_targets_cell(const Board& board,
-        int x, int y, const std::string& owner, int rows, int cols)
+        int x, int y, const string& owner, int rows, int cols)
     {
         auto is_opp_horiz = [&](int qx, int qy)->bool{
             if (!in_bounds(qx,qy,cols,rows)) return false;
@@ -354,7 +354,7 @@ namespace {
         return false;
     }
 
-    static inline Tactic classify_move(const Move& m, const string& owner, int rows, const std::vector<int>& score_cols)
+    static inline Tactic classify_move(const Move& m, const string& owner, int rows, const vector<int>& score_cols)
     {
         if (m.action == "move") {
             if (is_my_score_cell(m.to[0], m.to[1], owner, rows, score_cols)) return GOAL;
@@ -405,9 +405,9 @@ namespace {
 /**
  * @brief NEW: Generates the dynamic 'gradient' (potential field)
  */
-void StudentAgent::generate_gradient_grids(int rows, int cols, const std::vector<int>& score_cols) {
+void StudentAgent::generate_gradient_grids(int rows, int cols, const vector<int>& score_cols) {
     // 1. Create the grid for Circle
-    this->gradient_circle.assign(rows, std::vector<double>(cols, 0.0));
+    this->gradient_circle.assign(rows, vector<double>(cols, 0.0));
     const auto& dist_c = this->distance_grid_circle;
     int sc_start = score_cols.front();
     int sc_end = score_cols.back();
@@ -430,7 +430,7 @@ void StudentAgent::generate_gradient_grids(int rows, int cols, const std::vector
     }
 
     // 2. Create the grid for Square
-    this->gradient_square.assign(rows, std::vector<double>(cols, 0.0));
+    this->gradient_square.assign(rows, vector<double>(cols, 0.0));
     const auto& dist_s = this->distance_grid_square;
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < cols; ++x) {
@@ -452,18 +452,18 @@ void StudentAgent::generate_gradient_grids(int rows, int cols, const std::vector
 /**
  * @brief BFS for generating distance grids dynamically
  */
-std::vector<std::vector<int>> StudentAgent::run_bfs(
-    int rows, int cols, const std::vector<std::pair<int, int>>& start_nodes)
+vector<vector<int>> StudentAgent::run_bfs(
+    int rows, int cols, const vector<pair<int, int>>& start_nodes)
 {
-    std::vector<std::vector<int>> dist(rows, std::vector<int>(cols, 999));
-    std::queue<std::pair<int, int>> q;
+    vector<vector<int>> dist(rows, vector<int>(cols, 999));
+    queue<pair<int, int>> q;
     for (const auto& node : start_nodes) {
         if (in_bounds(node.first, node.second, cols, rows)) {
             dist[node.second][node.first] = 0;
             q.push(node);
         }
     }
-    const std::vector<std::pair<int, int>> DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    const vector<pair<int, int>> DIRS = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     while (!q.empty()) {
         auto [x, y] = q.front(); q.pop();
         for (auto [dx, dy] : DIRS) {
@@ -480,13 +480,13 @@ std::vector<std::vector<int>> StudentAgent::run_bfs(
 /**
  * @brief Generates and caches the distance grids
  */
-void StudentAgent::generate_distance_grids(int rows, int cols, const std::vector<int>& score_cols) {
-    std::vector<std::pair<int, int>> circle_goals;
+void StudentAgent::generate_distance_grids(int rows, int cols, const vector<int>& score_cols) {
+    vector<pair<int, int>> circle_goals;
     int circle_goal_row = top_score_row();
     for (int x : score_cols) circle_goals.push_back({x, circle_goal_row});
     this->distance_grid_circle = run_bfs(rows, cols, circle_goals);
 
-    std::vector<std::pair<int, int>> square_goals;
+    vector<pair<int, int>> square_goals;
     int square_goal_row = bottom_score_row(rows);
     for (int x : score_cols) square_goals.push_back({x, square_goal_row});
     this->distance_grid_square = run_bfs(rows, cols, square_goals);
@@ -496,12 +496,12 @@ void StudentAgent::generate_distance_grids(int rows, int cols, const std::vector
 /**
  * @brief UPDATED 'evaluate' function
  */
-double StudentAgent::evaluate(std::vector<std::vector<Piece>>& board,
+double StudentAgent::evaluate(vector<vector<Piece>>& board,
                               PieceMap& my_pieces,
                               PieceMap& opp_pieces,
-                              int rows, int cols, const std::vector<int>& score_cols)
+                              int rows, int cols, const vector<int>& score_cols)
 {
-    auto start_time = std::chrono::high_resolution_clock::now(); // For logging
+    auto start_time = chrono::high_resolution_clock::now(); // For logging
 
     struct Weights {
         double my_done = 50000.0; double opp_done = -100000.0;
@@ -533,18 +533,18 @@ double StudentAgent::evaluate(std::vector<std::vector<Piece>>& board,
     double offensive_score = 0.0, defensive_score = 0.0;
     int attacker_count = 0, my_done = 0, opp_scored = 0;
     int min_attacker_dist = 1000; double sum_attacker_dist = 0.0;
-    std::vector<std::pair<int, int>> all_my_positions;
+    vector<pair<int, int>> all_my_positions;
     all_my_positions.reserve(my_pieces.size());
     for (const auto& pr : my_pieces) all_my_positions.push_back(pr.first);
     auto is_rearmost = [&](const auto& a, const auto& b) {
         return (MY_SIDE == "circle") ? (a.second > b.second) : (a.second < b.second);
     };
-    size_t num_defenders = std::min((size_t)4, all_my_positions.size());
+    size_t num_defenders = min((size_t)4, all_my_positions.size());
     if (!all_my_positions.empty()) {
-        std::partial_sort(all_my_positions.begin(), all_my_positions.begin()+num_defenders, all_my_positions.end(), is_rearmost);
+        partial_sort(all_my_positions.begin(), all_my_positions.begin()+num_defenders, all_my_positions.end(), is_rearmost);
     }
-    std::set<std::pair<int,int>> defender_positions(all_my_positions.begin(), all_my_positions.begin()+num_defenders);
-    const std::vector<std::pair<int, int>> ADJ_DIRS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    set<pair<int,int>> defender_positions(all_my_positions.begin(), all_my_positions.begin()+num_defenders);
+    const vector<pair<int, int>> ADJ_DIRS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
 
     for (const auto& pr : my_pieces) {
         const auto& pos = pr.first; const auto& piece = pr.second;
@@ -573,7 +573,7 @@ double StudentAgent::evaluate(std::vector<std::vector<Piece>>& board,
     }
     if (attacker_count > 0) {
         offensive_score += min_attacker_dist * W.attacker_min_dist;
-        offensive_score += (sum_attacker_dist / std::max(1, attacker_count)) * W.attacker_avg_dist;
+        offensive_score += (sum_attacker_dist / max(1, attacker_count)) * W.attacker_avg_dist;
     }
     int blockers = 0, center_blockers = 0;
     for (const auto& pr : my_pieces) {
@@ -583,7 +583,7 @@ double StudentAgent::evaluate(std::vector<std::vector<Piece>>& board,
             if (is_center_cols(x, score_cols)) center_blockers++;
         }
     }
-    blockers = std::min(blockers, W.lane_hold_cap);
+    blockers = min(blockers, W.lane_hold_cap);
     defensive_score += blockers * W.lane_hold_bonus;
     defensive_score += center_blockers * W.centerline_bonus;
     {
@@ -658,7 +658,7 @@ double StudentAgent::evaluate(std::vector<std::vector<Piece>>& board,
                         ( (myH[4]-opH[4]) * W.bucket4_w );
     double edge_term = (opB.border_count - myB.border_count) * W.edge_diff_w;
     
-    auto end_time = std::chrono::high_resolution_clock::now();
+    auto end_time = chrono::high_resolution_clock::now();
     this->time_in_evaluate_ms += (end_time - start_time);
     
     return (my_done * W.my_done) + (opp_scored * W.opp_done) + offensive_score +
@@ -671,8 +671,8 @@ double StudentAgent::evaluate(std::vector<std::vector<Piece>>& board,
  */
 double StudentAgent::fast_move_score(const Move& m,
                        const Board& board,
-                       const std::string& owner,
-                       int rows, int cols, const std::vector<int>& score_cols)
+                       const string& owner,
+                       int rows, int cols, const vector<int>& score_cols)
 {
     struct W {
         double progress_to_goal = 6.0; double positional_gradient = 1.0;
@@ -708,7 +708,7 @@ double StudentAgent::fast_move_score(const Move& m,
         if (inb(tx+1, ty) && !cell_at(tx+1,ty).empty()) { (piece_owner(cell_at(tx+1,ty)) == owner ? ++f : ++e); }
         if (inb(tx, ty-1) && !cell_at(tx,ty-1).empty()) { (piece_owner(cell_at(tx,ty-1)) == owner ? ++f : ++e); }
         if (inb(tx, ty+1) && !cell_at(tx,ty+1).empty()) { (piece_owner(cell_at(tx,ty+1)) == owner ? ++f : ++e); }
-        return std::make_pair(e, f);
+        return make_pair(e, f);
     };
     auto is_defender_by_start = [&](int sx, int sy)->bool {
         return (owner == "circle") ? (sy >= DEFENSE_ROW) : (sy <= DEFENSE_ROW);
@@ -739,7 +739,7 @@ double StudentAgent::fast_move_score(const Move& m,
         if (opp_has_horiz_run2_near_my_band_at(tx, ty))
             score += Wt.plug_opp_beam_bonus;
         if (inb(sx,sy) && !cell_at(sx,sy).empty() && piece_is_river(cell_at(sx,sy))) {
-            const std::string ori = piece_orientation(cell_at(sx,sy));
+            const string ori = piece_orientation(cell_at(sx,sy));
             if (!ori.empty()) {
                 double before = hypothetical_river_lane_gain_here(board, sx, sy, owner, ori, my_dist_grid, rows, cols, score_cols);
                 double after  = hypothetical_river_lane_gain_here(board, tx, ty, owner, ori, my_dist_grid, rows, cols, score_cols);
@@ -769,7 +769,7 @@ double StudentAgent::fast_move_score(const Move& m,
             if (inb(sy,sx) && !board[sy][sx].empty() && piece_is_river(board[sy][sx])) {
                 string oppSide = (owner == "circle") ? string("square") : string("circle");
                 int target_row = (oppSide == "circle") ? (rows - 1) : 0;
-                int closeness = (int)(rows - 1) - std::abs(fy - target_row);
+                int closeness = (int)(rows - 1) - abs(fy - target_row);
                 if (closeness < 0) closeness = 0;
                 score += Wt.river_throw_reward_per_row * (double)closeness;
             }
@@ -809,7 +809,7 @@ double StudentAgent::fast_move_score(const Move& m,
             }
             return val;
         } else {
-            const std::string ori = piece_orientation(p);
+            const string ori = piece_orientation(p);
             double old_lane = ori.empty() ? 0.0 : hypothetical_river_lane_gain_here(board, x, y, owner, ori, my_dist_grid, rows, cols, score_cols);
             return my_gradient[y][x] * Wt.flip_to_stone_value - 0.5 * old_lane;
         }
@@ -821,8 +821,8 @@ double StudentAgent::fast_move_score(const Move& m,
         if (!inb(x,y) || board[y][x].empty()) return score;
         const Piece& p = board[y][x];
         if (!piece_is_river(p)) return score;
-        const std::string old_ori = piece_orientation(p);
-        const std::string new_ori = m.orientation;
+        const string old_ori = piece_orientation(p);
+        const string new_ori = m.orientation;
         if (!old_ori.empty() && !new_ori.empty()) {
             double before = hypothetical_river_lane_gain_here(board, x, y, owner, old_ori, my_dist_grid, rows, cols, score_cols);
             double after  = hypothetical_river_lane_gain_here(board, x, y, owner, new_ori, my_dist_grid, rows, cols, score_cols);
@@ -849,8 +849,8 @@ double StudentAgent::fast_move_score(const Move& m,
 pair<Move,double> StudentAgent::minimax(
     Board &board, PieceMap &my_pieces, PieceMap &opp_pieces, int depth, 
     string owner, double alpha, double beta,
-    const std::set<uint64_t>& history, int search_depth,
-    int rows, int cols, const std::vector<int>& score_cols) 
+    const set<uint64_t>& history, int search_depth,
+    int rows, int cols, const vector<int>& score_cols) 
 {
     if (depth == search_depth) {
         ++EPOCH;
@@ -867,8 +867,8 @@ pair<Move,double> StudentAgent::minimax(
         TTEntry& entry = tt_it->second;
         if (entry.depth >= depth) {
             if (entry.type == EXACT) return {entry.best_move, entry.score};
-            if (entry.type == LOWER_BOUND) alpha = std::max(alpha, entry.score);
-            if (entry.type == UPPER_BOUND) beta = std::min(beta, entry.score);
+            if (entry.type == LOWER_BOUND) alpha = max(alpha, entry.score);
+            if (entry.type == UPPER_BOUND) beta = min(beta, entry.score);
             if (alpha >= beta) return {entry.best_move, entry.score};
         }
     }
@@ -887,11 +887,11 @@ pair<Move,double> StudentAgent::minimax(
     starts.reserve(owner_pieces.size());
     for (const auto &pr : owner_pieces) starts.push_back(pr.first);
     
-    std::vector<ScoredMove> smoves;
+    vector<ScoredMove> smoves;
     smoves.reserve(256);
     const vector<pair<int,int>> DIRS = {{1,0},{-1,0},{0,1},{0,-1}};
     
-    auto move_gen_start = std::chrono::high_resolution_clock::now();
+    auto move_gen_start = chrono::high_resolution_clock::now();
 
     // --- (Move generation is identical to friend's, but uses 'this->fast_move_score') ---
     for (const auto &start : starts) {
@@ -1051,13 +1051,13 @@ pair<Move,double> StudentAgent::minimax(
         }
     }
 
-    auto move_gen_end = std::chrono::high_resolution_clock::now();
+    auto move_gen_end = chrono::high_resolution_clock::now();
     this->time_in_movegen_ms += (move_gen_end - move_gen_start);
 
     // --- MOVE ORDERING ---
     if (tt_it != this->transposition_table.end()) {
         const Move &ttm = tt_it->second.best_move;
-        auto pos = std::find_if(smoves.begin(), smoves.end(),
+        auto pos = find_if(smoves.begin(), smoves.end(),
             [&](const ScoredMove& pr){ return pr.mv == ttm; });
         if (pos != smoves.end()) pos->s += 1e7;
     }
@@ -1078,10 +1078,10 @@ pair<Move,double> StudentAgent::minimax(
     
     int K = (depth <= search_depth - 2) ? BRANCHING_FACTOR_LIMIT : (int)smoves.size();
     if (K < (int)smoves.size()) {
-        std::nth_element(smoves.begin(), smoves.begin()+K, smoves.end(), cmp);
+        nth_element(smoves.begin(), smoves.begin()+K, smoves.end(), cmp);
         smoves.resize(K);
     }
-    std::sort(smoves.begin(), smoves.end(), cmp);
+    sort(smoves.begin(), smoves.end(), cmp);
 
     // --- MINIMAX SEARCH ---
     double max_eval = -numeric_limits<double>::infinity();
@@ -1140,11 +1140,11 @@ pair<Move,double> StudentAgent::minimax(
 
         if (owner == MY_SIDE) {
             if (eval > max_eval) { max_eval = eval; best_moves.clear(); best_moves.push_back(cur); }
-            else if (std::abs(eval - max_eval) < EPS) best_moves.push_back(cur);
+            else if (abs(eval - max_eval) < EPS) best_moves.push_back(cur);
             if (eval > alpha) { alpha = eval; this->alpha_updates++; }
         } else {
             if (eval < min_eval) { min_eval = eval; best_moves.clear(); best_moves.push_back(cur); }
-            else if (std::abs(eval - min_eval) < EPS) best_moves.push_back(cur);
+            else if (abs(eval - min_eval) < EPS) best_moves.push_back(cur);
             if (eval < beta) { beta = eval; this->alpha_updates++; } // (friend's code had alpha_updates here, seems like a bug, but I'll keep it)
         }
         if (alpha >= beta) {
@@ -1209,7 +1209,7 @@ pair<Move,double> StudentAgent::minimax(
             }
         }
     } else {
-        if (!std::isfinite(final_eval)) {
+        if (!isfinite(final_eval)) {
              final_eval = evaluate(board, my_pieces, opp_pieces, rows, cols, score_cols);
         }
         if (best_moves.empty() && !smoves.empty()) {

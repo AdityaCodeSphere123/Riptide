@@ -46,7 +46,7 @@ Move StudentAgent::choose(const Board& board,
     // 1. Initialize Heuristic Grids (if board size changed)
     if (this->distance_grid_circle.empty() || this->distance_grid_circle.size() != rows) {
         generate_distance_grids(rows, cols, score_cols);
-        generate_gradient_grids(rows, cols, score_cols); // <-- NEW
+        generate_gradient_grids(rows, cols, score_cols); 
     }
 
     // 2. Setup
@@ -79,7 +79,7 @@ Move StudentAgent::choose(const Board& board,
     );
     Move best_move = result.first;
 
-    // 4. Update Zobrist History
+    
     Board next_board_state = board;
     if (!best_move.action.empty()) {
         if (best_move.action == "move") {
