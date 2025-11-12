@@ -541,6 +541,16 @@ double StudentAgent::evaluate(vector<vector<Piece>>& board,
         double edge_diff_w = 7.0;
         double opp_doorstep_weight = 30000.0;
         double opp_doorstep_edge_fraction = 0.6;
+        
+        // NEW: Imminent threat detection
+        double opp_threat_dist1_penalty = -15000.0;  // CODE RED: Distance 1
+        double opp_threat_dist2_penalty = -5000.0;   // Very high threat
+        double opp_threat_dist3_penalty = -1500.0;   // High threat
+        double opp_threat_clear_path_multiplier = 2.0;
+        
+        // NEW: Behind enemy lines penalty
+        double behind_enemy_lines_penalty = -4000.0;
+        double deep_behind_penalty_multiplier = 1.5;
     } W;
 
     const auto& my_dist_grid = (MY_SIDE == "circle") ? this->distance_grid_circle : this->distance_grid_square;
@@ -593,6 +603,60 @@ double StudentAgent::evaluate(vector<vector<Piece>>& board,
         offensive_score += min_attacker_dist * W.attacker_min_dist;
         offensive_score += (sum_attacker_dist / max(1, attacker_count)) * W.attacker_avg_dist;
     }
+    
+    // CONGESTION PENALTY - Penalize pieces at doorstep blocked by our own pieces in scoring area
+    double congestion_penalty = 0.0;
+    const double STUCK_STONE_PENALTY = -5500.0; // Harsh penalty for blocked stone
+    const double STUCK_RIVER_PENALTY = -7500.0; // Even worse for river (can't push it)
+    
+    // Check attackers at doorstep (distance 1) for self-blocking
+    for (const auto& pr : my_pieces) {
+        const auto& pos = pr.first;
+        const auto& piece = pr.second;
+        const int x = pos.first, y = pos.second;
+        
+        // Skip defenders and pieces already scored
+        if (defender_positions.count(pos)) continue;
+        if (is_my_score_cell(x, y, MY_SIDE, rows, score_cols)) continue;
+        
+        int dist = my_dist_grid[y][x];
+        
+        // Is this piece at the doorstep (1 move away)?
+        if (dist == 1) {
+            // Check all adjacent cells to find the goal
+            const vector<pair<int, int>> ADJ_DIRS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (auto [dx, dy] : ADJ_DIRS) {
+                int gx = x + dx; // Goal cell X
+                int gy = y + dy; // Goal cell Y
+                
+                // Is this adjacent cell a scoring cell (distance 0)?
+                if (in_bounds(gx, gy, cols, rows) && my_dist_grid[gy][gx] == 0) {
+                    
+                    // Check what's blocking the goal cell
+                    const Piece& target_cell = board[gy][gx];
+                    
+                    if (target_cell.empty()) {
+                        // Path is clear - no penalty
+                        break;
+                    } 
+                    else if (piece_owner(target_cell) == MY_SIDE) {
+                        // SELF-BLOCKING! This is bad
+                        if (piece_is_stone(target_cell)) {
+                            congestion_penalty += STUCK_STONE_PENALTY;
+                        } else {
+                            // River blocking is even worse (can't push it)
+                            congestion_penalty += STUCK_RIVER_PENALTY;
+                        }
+                    }
+                    // If opponent is there, push mechanics will handle it
+                    break; // Only check once per piece
+                }
+            }
+        }
+    }
+    offensive_score += congestion_penalty; // Add to offensive score (negative penalty)
+    
+    // Basic blocker count for band defense
     int blockers = 0, center_blockers = 0;
     for (const auto& pr : my_pieces) {
         int x = pr.first.first, y = pr.first.second;
@@ -676,12 +740,96 @@ double StudentAgent::evaluate(vector<vector<Piece>>& board,
                         ( (myH[4]-opH[4]) * W.bucket4_w );
     double edge_term = (opB.border_count - myB.border_count) * W.edge_diff_w;
     
+    // --- NEW: Opponent Imminent Threat Penalty ---
+    double opponent_threat_penalty = 0.0;
+    //const vector<pair<int, int>> ADJ_DIRS = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    
+    for (const auto& pr : opp_pieces) {
+        const auto& pos = pr.first;
+        const auto& piece = pr.second;
+        const int x = pos.first, y = pos.second;
+
+        if (!piece_is_stone(piece)) continue;
+        if (is_opponent_score_cell(x, y, MY_SIDE, rows, score_cols)) continue;
+
+        int dist = opp_dist_grid[y][x];
+        double penalty = 0.0;
+
+        if (dist == 1) {
+            penalty = W.opp_threat_dist1_penalty;
+        } else if (dist == 2) {
+            penalty = W.opp_threat_dist2_penalty;
+        } else if (dist == 3) {
+            penalty = W.opp_threat_dist3_penalty;
+        }
+
+        if (penalty != 0.0) {
+            bool path_is_clear = false;
+            
+            for (auto [dx, dy] : ADJ_DIRS) {
+                int gx = x + dx;
+                int gy = y + dy;
+                
+                if (in_bounds(gx, gy, cols, rows) && opp_dist_grid[gy][gx] == 0) {
+                    const Piece& target_cell = board[gy][gx];
+                    
+                    if (target_cell.empty() || piece_owner(target_cell) == MY_SIDE) {
+                        path_is_clear = true;
+                        break;
+                    }
+                }
+            }
+
+            if (path_is_clear) {
+                opponent_threat_penalty += (penalty * W.opp_threat_clear_path_multiplier);
+            } else {
+                opponent_threat_penalty += penalty;
+            }
+        }
+    }
+    
+    // --- NEW: Behind Enemy Lines Penalty ---
+    double behind_enemy_lines_penalty = 0.0;
+    int opp_goal_row = (MY_SIDE == "circle") ? 0 : (rows - 1);
+    
+    for (const auto& pr : my_pieces) {
+        const auto& pos = pr.first;
+        const auto& piece = pr.second;
+        const int x = pos.first, y = pos.second;
+        
+        if (!piece_is_stone(piece)) continue;
+        
+        bool is_behind_enemy_lines = false;
+        int depth_behind = 0;
+        
+        if (MY_SIDE == "circle") {
+            if (y < opp_goal_row + 2) {
+                is_behind_enemy_lines = true;
+                depth_behind = (opp_goal_row + 2) - y;
+            }
+        } else {
+            if (y > opp_goal_row - 2) {
+                is_behind_enemy_lines = true;
+                depth_behind = y - (opp_goal_row - 2);
+            }
+        }
+        
+        if (is_behind_enemy_lines) {
+            double penalty = W.behind_enemy_lines_penalty;
+            if (depth_behind >= 2) {
+                penalty *= W.deep_behind_penalty_multiplier;
+            }
+            behind_enemy_lines_penalty += penalty;
+        }
+    }
+    
     auto end_time = chrono::high_resolution_clock::now();
     this->time_in_evaluate_ms += (end_time - start_time);
     
     return (my_done * W.my_done) + (opp_scored * W.opp_done) + offensive_score +
            defensive_score + corridor_term + beam_term + feeder_term +
-           stage_term + edge_term - opp_path_penalty - opp_doorstep_penalty;
+           stage_term + edge_term - opp_path_penalty - opp_doorstep_penalty +
+           opponent_threat_penalty + behind_enemy_lines_penalty;
 }
 
 /**
@@ -706,6 +854,21 @@ double StudentAgent::fast_move_score(const Move& m,
         double flip_horiz_near_band_edges = 1000.0;
         double rotate_join_bonus = 40.0; double plug_opp_beam_bonus = 55.0;
         double anti_beam_convert_bonus = 900.0;
+        
+        // NEW: Tactical river creation to clear doorstep blockers
+        double tactical_river_clear_blocker_bonus = 6500.0;  // Huge bonus for creating river to clear blocking opponent
+        double tactical_river_isolation_bonus = 2000.0;      // Bonus for throwing to isolated position
+        double tactical_river_safety_penalty = -8000.0;      // Penalty if river helps opponent reach our goal
+        
+        // NEW: Scoring-area flip behavior
+        double flip_stone_to_river_penalty_in_score = -1500.0;   // Mediocre penalty for converting a scoring stone to river
+        double flip_river_to_stone_bonus_in_score = 3000.0;     // Bonus when converting a river back to stone in scoring area
+        double flip_river_enables_push_bonus = 2500.0;          // Bonus if conversion enables another friendly piece to enter scoring area
+        
+        // NEW: Critical threat response bonuses
+        double push_critical_threat_bonus = 8000.0;  // Huge bonus for pushing away close threats
+        double push_clear_goal_bonus = 3000.0;        // Bonus for clearing our goal area of opponent pieces
+        double preemptive_flip_anticipate_threat_bonus = 4500.0; // Bonus for flipping to river when opponent at distance 2
     } Wt;
 
     const auto& my_dist_grid = (owner == "circle") ? this->distance_grid_circle : this->distance_grid_square;
@@ -741,6 +904,59 @@ double StudentAgent::fast_move_score(const Move& m,
             return piece_orientation(p)=="horizontal";
         };
         return (is_opp_horiz_river(cx-1,cy) || is_opp_horiz_river(cx+1,cy));
+    };
+    
+    // NEW: Helper to check if a position is isolated (few adjacent pieces)
+    auto is_isolated_position = [&](int px, int py) -> bool {
+        if (!inb(px, py)) return false;
+        int neighbor_count = 0;
+        if (inb(px-1, py) && !cell_at(px-1, py).empty()) neighbor_count++;
+        if (inb(px+1, py) && !cell_at(px+1, py).empty()) neighbor_count++;
+        if (inb(px, py-1) && !cell_at(px, py-1).empty()) neighbor_count++;
+        if (inb(px, py+1) && !cell_at(px, py+1).empty()) neighbor_count++;
+        // Isolated if 0-1 neighbors
+        return (neighbor_count <= 1);
+    };
+    
+    // NEW: Check if river orientation helps opponent reach our goal
+    auto river_helps_opponent_to_our_goal = [&](int rx, int ry, int orientation) -> bool {
+        // orientation: 1=horizontal, 2=vertical
+        if (orientation == 0) return false;
+        
+        int my_goal_row = (owner == "circle") ? (rows - 1) : 0;
+        bool is_horizontal = (orientation == 1);
+        
+        // Check both ends of the river
+        vector<pair<int, int>> river_ends;
+        if (is_horizontal) {
+            river_ends = {{rx - 1, ry}, {rx + 1, ry}};
+        } else {
+            river_ends = {{rx, ry - 1}, {rx, ry + 1}};
+        }
+        
+        for (auto [ex, ey] : river_ends) {
+            if (!inb(ex, ey)) continue;
+            
+            // Check if opponent piece is adjacent to river end
+            const vector<pair<int, int>> adj_dirs = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (auto [dx, dy] : adj_dirs) {
+                int ax = ex + dx, ay = ey + dy;
+                if (!inb(ax, ay)) continue;
+                const Piece& adj = cell_at(ax, ay);
+                if (adj.empty()) continue;
+                if (piece_owner(adj) != owner) { // Opponent piece
+                    // Check if using this river gets them closer to our goal
+                    int opp_dist_before = opp_dist_grid[ay][ax];
+                    int opp_dist_at_river_end = opp_dist_grid[ey][ex];
+                    
+                    // If river end is closer to our goal for them, it's dangerous
+                    if (opp_dist_at_river_end < opp_dist_before) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
     };
 
     if (m.action == "move") {
@@ -784,6 +1000,30 @@ double StudentAgent::fast_move_score(const Move& m,
             double after  = (double)opp_dist_grid[fy][fx];
             score += (after - before) * Wt.push_increase_dist;
             if (after < before) score += Wt.push_opponent_penalty;
+            
+            // --- NEW: Critical Threat Response Bonus ---
+            if (before <= 3.0 && after > before) {
+                score += (Wt.push_critical_threat_bonus / before);
+            }
+            
+            // --- NEW: Clear Goal Area Bonus ---
+            int my_goal_row = (owner == "circle") ? (rows - 1) : 0;
+            bool was_in_goal_area = false;
+            bool now_in_goal_area = false;
+            
+            if (owner == "circle") {
+                was_in_goal_area = (my >= my_goal_row - 2);
+                now_in_goal_area = (fy >= my_goal_row - 2);
+            } else {
+                was_in_goal_area = (my <= my_goal_row + 2);
+                now_in_goal_area = (fy <= my_goal_row + 2);
+            }
+            
+            if (was_in_goal_area && !now_in_goal_area) {
+                score += Wt.push_clear_goal_bonus;
+            }
+            // --- End of new logic ---
+            
             if (inb(sy,sx) && !board[sy][sx].empty() && piece_is_river(board[sy][sx])) {
                 string oppSide = (owner == "circle") ? string("square") : string("circle");
                 int target_row = (oppSide == "circle") ? (rows - 1) : 0;
@@ -825,11 +1065,176 @@ double StudentAgent::fast_move_score(const Move& m,
             if (m.orientation==1 && opp_horiz_beam_targets_cell(board, x, y, owner, rows, cols)) {
                 val += Wt.anti_beam_convert_bonus;
             }
+            // --- NEW: Scoring-area conversion handling ---
+            if (m.orientation != 0 && is_my_score(x,y)) {
+                // Small penalty for converting a scoring stone into a river
+                val += Wt.flip_stone_to_river_penalty_in_score;
+
+                // If a friendly neighbor exists close to goal, reward if conversion likely enables a push into score
+                const vector<pair<int,int>> adj_dirs = {{-1,0},{1,0},{0,-1},{0,1}};
+                for (auto [dx,dy] : adj_dirs) {
+                    int nx = x + dx, ny = y + dy;
+                    if (!inb(nx, ny)) continue;
+                    const Piece &nb = cell_at(nx, ny);
+                    if (nb.empty()) continue;
+                    if (piece_owner(nb) == owner && piece_is_stone(nb)) {
+                        int friend_dist = my_dist_grid[ny][nx];
+                        if (friend_dist <= 3) {
+                            val += Wt.flip_river_enables_push_bonus;
+                            break;
+                        }
+                    }
+                }
+            }
+            
+            // --- NEW: Tactical River Creation to Clear Doorstep Blockers ---
+            if (m.orientation != 0) { // Creating a river
+                int my_dist = my_dist_grid[y][x];
+                
+                // Are we close to scoring? (distance 1-2)
+                if (my_dist >= 1 && my_dist <= 2) {
+                    // Check if there's an opponent stone blocking our path to goal
+                    bool blocking_opponent_found = false;
+                    pair<int, int> blocker_pos = {-1, -1};
+                    int blocker_final_x = -1, blocker_final_y = -1;
+                    
+                    // Determine river orientation and landing spots
+                    bool is_horizontal = (m.orientation == 1);
+                    vector<pair<int, int>> river_ends;
+                    if (is_horizontal) {
+                        river_ends = {{x - 1, y}, {x + 1, y}};
+                    } else {
+                        river_ends = {{x, y - 1}, {x, y + 1}};
+                    }
+                    
+                    // Check adjacent cells for opponent blockers
+                    const vector<pair<int, int>> adj_check = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                    for (auto [dx, dy] : adj_check) {
+                        int bx = x + dx, by = y + dy;
+                        if (!inb(bx, by)) continue;
+                        const Piece& adj = cell_at(bx, by);
+                        if (adj.empty()) continue;
+                        if (piece_owner(adj) != owner && piece_is_stone(adj)) {
+                            // This is an opponent stone adjacent to us
+                            int opp_to_my_goal = my_dist_grid[by][bx];
+                            int my_current_dist = my_dist_grid[y][x];
+                            
+                            // Check if this opponent is between us and our goal
+                            if (opp_to_my_goal <= my_current_dist) {
+                                blocking_opponent_found = true;
+                                blocker_pos = {bx, by};
+                                
+                                // Simulate where river would throw this blocker
+                                // Check if blocker can use the river
+                                for (auto [ex, ey] : river_ends) {
+                                    if (!inb(ex, ey)) continue;
+                                    // Is the blocker adjacent to this river end?
+                                    int dist_to_end = abs(bx - ex) + abs(by - ey);
+                                    if (dist_to_end == 1) {
+                                        // Blocker can be pushed through this river
+                                        // Find where it lands (opposite end)
+                                        for (auto [ex2, ey2] : river_ends) {
+                                            if (ex2 == ex && ey2 == ey) continue;
+                                            blocker_final_x = ex2;
+                                            blocker_final_y = ey2;
+                                            break;
+                                        }
+                                        break;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    
+                    if (blocking_opponent_found && blocker_final_x != -1) {
+                        // We found a blocker and can throw it with this river!
+                        double tactical_bonus = Wt.tactical_river_clear_blocker_bonus;
+                        
+                        // Check if landing position is isolated (extra bonus)
+                        if (is_isolated_position(blocker_final_x, blocker_final_y)) {
+                            tactical_bonus += Wt.tactical_river_isolation_bonus;
+                        }
+                        
+                        // CRITICAL: Check if this river helps opponent reach OUR goal
+                        if (river_helps_opponent_to_our_goal(x, y, m.orientation)) {
+                            // This river is dangerous - apply penalty
+                            tactical_bonus += Wt.tactical_river_safety_penalty;
+                        }
+                        
+                        val += tactical_bonus;
+                    }
+                }
+            }
+            // --- End of tactical river logic ---
+            
+            // --- NEW: Preemptive River Conversion for Anticipated Threats (Distance 2) ---
+            if (m.orientation != 0) { // Creating a river
+                int my_dist = my_dist_grid[y][x];
+                
+                // Check if we're near our goal (distance <= 4) - defensive positioning
+                if (my_dist <= 4) {
+                    // Look for opponent stones at distance 2 from us that could threaten next turn
+                    const vector<pair<int, int>> check_dirs = {{-2, 0}, {2, 0}, {0, -2}, {0, 2},
+                                                                {-1, -1}, {-1, 1}, {1, -1}, {1, 1}};
+                    
+                    bool anticipate_threat = false;
+                    int threat_x = -1, threat_y = -1;
+                    
+                    for (auto [dx, dy] : check_dirs) {
+                        int tx = x + dx, ty = y + dy;
+                        if (!inb(tx, ty)) continue;
+                        const Piece& threat_piece = cell_at(tx, ty);
+                        if (threat_piece.empty()) continue;
+                        if (piece_owner(threat_piece) != owner && piece_is_stone(threat_piece)) {
+                            // Found opponent stone at distance ~2
+                            int manhattan_dist = abs(dx) + abs(dy);
+                            if (manhattan_dist <= 3) { // Within striking distance
+                                // Check if they're approaching our goal
+                                int opp_to_our_goal = my_dist_grid[ty][tx];
+                                if (opp_to_our_goal <= my_dist + 2) {
+                                    anticipate_threat = true;
+                                    threat_x = tx;
+                                    threat_y = ty;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    
+                    if (anticipate_threat && threat_x != -1) {
+                        // Verify the river would be useful for throwing this threat
+                        bool is_horizontal = (m.orientation == 1);
+                        vector<pair<int, int>> river_ends;
+                        if (is_horizontal) {
+                            river_ends = {{x - 1, y}, {x + 1, y}};
+                        } else {
+                            river_ends = {{x, y - 1}, {x, y + 1}};
+                        }
+                        
+                        // Check if threat could potentially use this river next turn
+                        for (auto [ex, ey] : river_ends) {
+                            if (!inb(ex, ey)) continue;
+                            int dist_threat_to_river = abs(threat_x - ex) + abs(threat_y - ey);
+                            if (dist_threat_to_river <= 2) {
+                                // River positioned to intercept the threat!
+                                val += Wt.preemptive_flip_anticipate_threat_bonus;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            // --- End of preemptive flip logic ---
+            
             return val;
         } else {
             const uint8_t ori = p.orientation;
             double old_lane = ori == 0 ? 0.0 : hypothetical_river_lane_gain_here(board, x, y, owner, ori, my_dist_grid, rows, cols, score_cols);
-            return my_gradient[y][x] * Wt.flip_to_stone_value - 0.5 * old_lane;
+            double base = my_gradient[y][x] * Wt.flip_to_stone_value - 0.5 * old_lane;
+            // Reward converting a river back to a stone if it lands in our scoring area
+            if (m.orientation == 0 && is_my_score(x,y)) base += Wt.flip_river_to_stone_bonus_in_score;
+            return base;
         }
     }
 
@@ -852,6 +1257,75 @@ double StudentAgent::fast_move_score(const Move& m,
                 if ( (is_our_horiz(x-1) && is_our_horiz(x+1)) || is_our_horiz(x-1) || is_our_horiz(x+1) )
                     score += Wt.rotate_join_bonus;
             }
+            
+            // --- NEW: Tactical River Rotation to Clear Doorstep Blockers ---
+            int my_dist = my_dist_grid[y][x];
+            
+            // Are we close to scoring? (distance 1-2)
+            if (my_dist >= 1 && my_dist <= 2) {
+                // Check if rotating creates a better throw path for opponent blockers
+                bool blocking_opponent_found = false;
+                int blocker_final_x = -1, blocker_final_y = -1;
+                
+                // Determine new river orientation and landing spots
+                bool is_horizontal = (new_ori == 1);
+                vector<pair<int, int>> river_ends;
+                if (is_horizontal) {
+                    river_ends = {{x - 1, y}, {x + 1, y}};
+                } else {
+                    river_ends = {{x, y - 1}, {x, y + 1}};
+                }
+                
+                // Check adjacent cells for opponent blockers
+                const vector<pair<int, int>> adj_check = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (auto [dx, dy] : adj_check) {
+                    int bx = x + dx, by = y + dy;
+                    if (!inb(bx, by)) continue;
+                    const Piece& adj = cell_at(bx, by);
+                    if (adj.empty()) continue;
+                    if (piece_owner(adj) != owner && piece_is_stone(adj)) {
+                        int opp_to_my_goal = my_dist_grid[by][bx];
+                        int my_current_dist = my_dist_grid[y][x];
+                        
+                        if (opp_to_my_goal <= my_current_dist) {
+                            blocking_opponent_found = true;
+                            
+                            // Check if blocker can use the rotated river
+                            for (auto [ex, ey] : river_ends) {
+                                if (!inb(ex, ey)) continue;
+                                int dist_to_end = abs(bx - ex) + abs(by - ey);
+                                if (dist_to_end == 1) {
+                                    for (auto [ex2, ey2] : river_ends) {
+                                        if (ex2 == ex && ey2 == ey) continue;
+                                        blocker_final_x = ex2;
+                                        blocker_final_y = ey2;
+                                        break;
+                                    }
+                                    break;
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+                
+                if (blocking_opponent_found && blocker_final_x != -1) {
+                    // Rotation enables clearing the blocker!
+                    double tactical_bonus = Wt.tactical_river_clear_blocker_bonus * 0.7; // Slightly less than flip
+                    
+                    if (is_isolated_position(blocker_final_x, blocker_final_y)) {
+                        tactical_bonus += Wt.tactical_river_isolation_bonus;
+                    }
+                    
+                    // Check safety
+                    if (river_helps_opponent_to_our_goal(x, y, new_ori)) {
+                        tactical_bonus += Wt.tactical_river_safety_penalty;
+                    }
+                    
+                    score += tactical_bonus;
+                }
+            }
+            // --- End of tactical rotate logic ---
         }
         if (owner=="circle" && is_in_score_cols_anon(x, score_cols) && in_my_band(y) && new_ori==2)
             score += 2.0;
@@ -1271,7 +1745,7 @@ pair<Move,double> StudentAgent::minimax(
         } else {
             if (eval < min_eval) { min_eval = eval; best_moves.clear(); best_moves.push_back(cur); }
             else if (abs(eval - min_eval) < EPS) best_moves.push_back(cur);
-            if (eval < beta) { beta = eval; this->alpha_updates++; } // (friend's code had alpha_updates here, seems like a bug, but I'll keep it)
+            //if (eval < beta) { beta = eval; this->alpha_updates++; } // (friend's code had alpha_updates here, seems like a bug, but I'll keep it)
         }
         if (alpha >= beta) {
             this->beta_cutoffs++;

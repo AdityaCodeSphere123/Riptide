@@ -1,0 +1,286 @@
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔵 🔵  ·  ·  · 
+ 4  ·  ·  · 🔵↕  · 🔵  ·  ·  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  ·  · 🔵  · 🔴↕  · 🔵  ·  · 
+ 9  ·  ·  ·  · 🔴↔ 🔴 🔴↔ 🔴↔  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 60: SQUARE's move
+Remaining time — Circle: 00:23 | Square: 00:58
+==============================
+🤖 AI square is thinking...
+AI square -> {'action': 'push', 'from': [3, 4], 'to': [3, 3], 'pushed_to': [3, 9]}
+Result: push applied
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔵 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵  ·  ·  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  ·  · 🔵  · 🔴↕  · 🔵  ·  · 
+ 9  ·  ·  · 🔵 🔴↔ 🔴 🔴↔ 🔴↔  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 61: CIRCLE's move
+Remaining time — Circle: 00:23 | Square: 00:58
+==============================
+🤖 AI circle is thinking...
+AI circle -> {'action': 'push', 'from': [4, 9], 'to': [3, 9], 'pushed_to': [0, 9]}
+Result: push applied
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔵 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵  ·  ·  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  ·  · 🔵  · 🔴↕  · 🔵  ·  · 
+ 9 🔵  ·  · 🔴  · 🔴 🔴↔ 🔴↔  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 62: SQUARE's move
+Remaining time — Circle: 00:22 | Square: 00:58
+==============================
+🤖 AI square is thinking...
+AI square -> {'action': 'move', 'from': [5, 8], 'to': [4, 8]}
+Result: moved
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔵 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵  ·  ·  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  · 🔵  ·  · 🔴↕  · 🔵  ·  · 
+ 9 🔵  ·  · 🔴  · 🔴 🔴↔ 🔴↔  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 63: CIRCLE's move
+Remaining time — Circle: 00:22 | Square: 00:58
+==============================
+🤖 AI circle is thinking...
+AI circle -> {'action': 'move', 'from': [7, 9], 'to': [7, 4]}
+Result: moved
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔵 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵  · 🔴↔  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  · 🔵  ·  · 🔴↕  · 🔵  ·  · 
+ 9 🔵  ·  · 🔴  · 🔴 🔴↔  ·  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 64: SQUARE's move
+Remaining time — Circle: 00:21 | Square: 00:58
+==============================
+🤖 AI square is thinking...
+AI square -> {'action': 'move', 'from': [4, 8], 'to': [4, 9]}
+Result: moved
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔵 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵  · 🔴↔  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  ·  ·  ·  · 🔴↕  · 🔵  ·  · 
+ 9 🔵  ·  · 🔴 🔵 🔴 🔴↔  ·  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 65: CIRCLE's move
+Remaining time — Circle: 00:21 | Square: 00:58
+==============================
+🤖 AI circle is thinking...
+AI circle -> {'action': 'push', 'from': [7, 4], 'to': [7, 3], 'pushed_to': [6, 4]}
+Result: push applied
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔴 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵 🔵  ·  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  ·  ·  ·  · 🔴↕  · 🔵  ·  · 
+ 9 🔵  ·  · 🔴 🔵 🔴 🔴↔  ·  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 🔵 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 66: SQUARE's move
+Remaining time — Circle: 00:20 | Square: 00:58
+==============================
+🤖 AI square is thinking...
+AI square -> {'action': 'move', 'from': [4, 9], 'to': [4, 10]}
+Result: moved
+
+Press Enter to continue...
+
+==================================================
+🎮 RIVER AND STONES GAME 🎮
+==================================================
+    0  1  2  3  4  5  6  7  8  9 10 11 
+ 0  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 1  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 2  ·  ·  ·  · ⭕ ⭕ ⭕ 🔴  ·  ·  ·  ·  ← Circle scores here
+ 3  ·  ·  · 🔵 🔴 🔵 🔵↕ 🔴 🔵  ·  ·  · 
+ 4  ·  ·  ·  ·  · 🔵 🔵  ·  · 🔵  ·  · 
+ 5  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 6  ·  ·  ·  · 🔴  ·  ·  ·  ·  ·  ·  · 
+ 7  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+ 8  ·  ·  ·  ·  ·  ·  · 🔴↕  · 🔵  ·  · 
+ 9 🔵  ·  · 🔴  · 🔴 🔴↔  ·  · 🔴↕  ·  · 
+10 🔵  ·  · 🔴 ⬜ 🔵 🔵 ⬜  ·  ·  ·  ·  ← Square scores here
+11  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+12  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  ·  · 
+
+LEGEND:
+🔴 Circle stone  ⭕ Circle in score
+🔵 Square stone  ⬜ Square in score
+🔴↔ Circle horizontal rivers  🔴↕ Circle vertical rivers
+🔵↔ Square horizontal rivers  🔵↕ Square vertical rivers
+🔴🔵 Empty scoring areas
+
+
+==============================
+Turn 67: CIRCLE's move
+Remaining time — Circle: 00:20 | Square: 00:58
+==============================
+🤖 AI circle is thinking...
+AI circle -> {'action': 'move', 'from': [7, 3], 'to': [7, 2]}
+Result: moved
