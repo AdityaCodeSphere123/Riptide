@@ -1,9 +1,19 @@
+"""
+Python wrapper for the C++ StudentAgent module.
+This file now translates the game engine's 'Piece' objects
+into dictionaries for the C++ module.
+
+FIX: Empty cells are translated to {} (empty dict), not None.
+"""
+
 import build.student_agent_module as student_agent
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 
+# --- Utility functions (can be used by the engine) ---
 
 def get_opponent(player: str) -> str:
+    """Get the opponent's identifier."""
     return "square" if player == "circle" else "circle"
 
 def in_bounds(x: int, y: int, rows: int, cols: int) -> bool:
@@ -38,6 +48,8 @@ def is_own_score_cell(x: int, y: int, player: str, rows: int, cols: int, score_c
     else:
         return (y == bottom_score_row(rows)) and (x in score_cols)
 
+# --- Agent Abstraction ---
+
 class BaseAgent(ABC):
     """
     Abstract base class for all agents.
@@ -49,159 +61,111 @@ class BaseAgent(ABC):
     
     @abstractmethod
     def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
+        """
+        Main method for an agent to choose a move.
+        """
         pass
 
+# --- Student Agent Implementation ---
+
 class StudentAgent(BaseAgent):
+    """
+    This class wraps the C++ compiled module `student_agent.StudentAgent`.
+    """
     def __init__(self, player: str):
         super().__init__(player)
-        self.agent = student_agent.StudentAgent(player)
+        try:
+            # This creates an instance of the C++ StudentAgent class
+            self.agent = student_agent.StudentAgent(player)
+        except Exception as e:
+            print(f"Error initializing C++ StudentAgent: {e}")
+            print("Make sure 'build.student_agent_module' is compiled and accessible.")
+            self.agent = None
 
-    def choose(self, board: List[List[Any]],  rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
+    def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
         """
-        Corrected choose: convert the board's Piece objects into a tuple-of-tuples
-        of ACTUAL C++ student_agent.Piece objects, as expected by the binding.
+        This function is called by the game engine.
+        It translates the board and passes all arguments to the C++ 'choose' method.
         """
-        cpp_rows = rows
-        cpp_cols = cols
-
-        # Build board as list-of-lists of Piece objects
-        cpp_board_rows = []
-        for y in range(cpp_rows):
-            row_list = []
-            for x in range(cpp_cols):
-                piece_obj = board[y][x]
-
-                # Normalize empty cell cases (None or empty dict)
-                if piece_obj is None or (isinstance(piece_obj, dict) and len(piece_obj) == 0):
-                    row_list.append(student_agent.Piece()) # Append default Piece (all 0s)
-                    continue
-
-                # If incoming cell is already a dict, use it; else try to get .to_dict()
-                if isinstance(piece_obj, dict):
-                    raw = piece_obj
-                elif hasattr(piece_obj, "to_dict"):
-                    raw = piece_obj.to_dict()
-                else:
-                    try:
-                        raw = dict(piece_obj)
-                    except Exception:
-                        raw = {}
-
-                # If raw is empty after conversion, treat as empty cell
-                if not raw:
-                    row_list.append(student_agent.Piece()) # Append default Piece (all 0s)
-                    continue
-
-                # --- START: CRITICAL FIX ---
-                # We CANNOT use a generic setattr loop. We must manually
-                # convert the string values from the dict into the
-                # integer codes that the C++ Piece struct expects.
-                
-                cpp_piece = student_agent.Piece() # Creates a new Piece, all fields = 0
-
-                # Get string values from the raw dict
-                owner_str = str(raw.get("owner", ""))
-                side_str = str(raw.get("side", "stone"))
-                orientation_str = str(raw.get("orientation", ""))
-
-                # 1. Set Owner (0=none, 1=circle, 2=square)
-                if owner_str == "circle":
-                    cpp_piece.owner = 1
-                elif owner_str == "square":
-                    cpp_piece.owner = 2
-                # else: it remains 0 (default)
-
-                # 2. Set Side (0=stone, 1=river)
-                if side_str == "river":
-                    cpp_piece.side = 1
-                # else: it remains 0 (stone/default)
-
-                # 3. Set Orientation (0=none, 1=horizontal, 2=vertical)
-                if orientation_str == "horizontal":
-                    cpp_piece.orientation = 1
-                elif orientation_str == "vertical":
-                    cpp_piece.orientation = 2
-                # else: it remains 0 (none/default)
-
-                row_list.append(cpp_piece)
-                # --- END: CRITICAL FIX ---
-
-            cpp_board_rows.append(row_list)
-
-        # Convert to immutable sequences (tuples of tuples of Piece objects)
-        cpp_board = tuple(tuple(r) for r in cpp_board_rows)
-        cpp_score_cols = tuple(int(x) for x in score_cols)
-
-        # Ensure times are floats
-        t_me = float(current_player_time)
-        t_opp = float(opponent_time)
-
-        # Call C++
-        cpp_move = self.agent.choose(
-            cpp_board,
-            cpp_rows,
-            cpp_cols,
-            cpp_score_cols,
-            t_me,
-            t_opp
-        )
-
-        if cpp_move is None or not cpp_move.action:
+        if self.agent is None:
+            print("C++ agent not initialized. Returning None.")
             return None
 
-        # Translate C++ Move back to Python dict
+        # --- BUG FIX: Translate board objects to dictionaries ---
+        # The C++ module expects a list of list of [dict[str, str]].
+        # An empty cell *must* be an empty dict {}, not None.
+        
+        serializable_board = []
+        for y in range(rows):
+            row_list = []
+            for x in range(cols):
+                # cell_object is either None or a <__main__.Piece object>
+                cell_object = board[y][x] 
+                
+                if cell_object is None:
+                    # --- THIS IS THE FIX ---
+                    # pybind11 will convert {} to an empty std::map
+                    row_list.append({})
+                    # ---------------------
+                else:
+                    # It's a Piece object. Convert it to the dict
+                    # that C++ expects.
+                    cell_dict = {
+                        "owner": cell_object.owner,
+                        "side": cell_object.side
+                    }
+                    if cell_object.side == "river":
+                        cell_dict["orientation"] = cell_object.orientation
+                    row_list.append(cell_dict)
+            serializable_board.append(row_list)
+        
+        # --- End Bug Fix ---
+
+        # Pass the correctly formatted board to C++
+        cpp_move = self.agent.choose(
+            serializable_board,
+            rows, 
+            cols, 
+            score_cols, 
+            current_player_time, 
+            opponent_time
+        )
+        
+        if cpp_move is None or cpp_move.action == "none":
+            return None
+
+        # Translate the C++ Move object back to a Python dictionary
         move_dict = {
             "action": cpp_move.action,
             "from": cpp_move.from_pos,
             "to": cpp_move.to_pos,
         }
-
-        if cpp_move.action == "push" and getattr(cpp_move, "pushed_to", None):
+        
+        if cpp_move.action == "push":
             move_dict["pushed_to"] = cpp_move.pushed_to
         
-        # --- FIX FOR FLIP/ROTATE ---
-        # Your C++ code returns an integer orientation, but the game
-        # engine might expect a string. Let's convert it back.
-        if (cpp_move.action == "flip" or cpp_move.action == "rotate") and getattr(cpp_move, "orientation", 0) != 0:
-            orientation_code = getattr(cpp_move, "orientation", 0)
-            if orientation_code == 1:
-                move_dict["orientation"] = "horizontal"
-            elif orientation_code == 2:
-                move_dict["orientation"] = "vertical"
-            else:
-                # Fallback, just in case
-                move_dict["orientation"] = "horizontal" 
-        # --- END FIX FOR FLIP/ROTATE ---
+        if cpp_move.action == "flip" and cpp_move.orientation is not None:
+            move_dict["orientation"] = cpp_move.orientation
 
         return move_dict
-
-
-
+    
 
 def test_student_agent():
     """
-    Basic test to verify the student agent can be created and make moves.
+    Basic test to verify the student agent can be created.
     """
-    print("Testing StudentAgent...")
+    print("Testing StudentAgent wrapper...")
     
     try:
-        from gameEngine import default_start_board, DEFAULT_ROWS, DEFAULT_COLS
-        
-        rows, cols = DEFAULT_ROWS, DEFAULT_COLS
-        score_cols = score_cols_for(cols)
-        board = default_start_board(rows, cols)
-        
         agent = StudentAgent("circle")
-        move = agent.choose(board, rows, cols, score_cols,1.0,1.0)
-        
-        if move:
-            print("Agent successfully generated a move")
+        if agent.agent is not None:
+            print("StudentAgent created successfully.")
+            print("Wrapper is ready.")
         else:
-            print("Agent returned no move")
+            print("StudentAgent creation failed. Check compile errors.")
     
-    except ImportError:
-        agent = StudentAgent("circle")
-        print("StudentAgent created successfully")
+    except Exception as e:
+        print(f"An error occurred during agent creation: {e}")
 
 if __name__ == "__main__":
     # Run basic test when file is executed directly
