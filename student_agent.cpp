@@ -329,6 +329,57 @@ std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const Fas
     }
     return reachable;
 }
+BeamStats RiverNetworkManager::calculate_beam_statistics(const FastBoard& board, Player player, int rows, int cols) const {
+    BeamStats bs;
+    
+    // 1. Get OPPONENT's score row (for the "near_band" check)
+    const Player opp_player = opponent(player);
+    const int opp_score_row = (opp_player == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
+
+    // 2. Define the "attacking half" of the board for the *current* player
+    // (Circle scores top, so its attacking half is the bottom)
+    const int yStart = (player == Player::CIRCLE) ? (rows / 2) + 1 : 0;
+    const int yEnd = (player == Player::CIRCLE) ? rows - 1 : (rows / 2) - 1;
+    
+    // Helper lambda to check for specific "edge" columns (from Hilaan's code)
+    // These are adjacent to the central scoring columns
+    auto is_side_edge_col = [&](int x) { return (x == 3 || x == 4 || x == 7 || x == 8); };
+
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            const auto& p = board[y][x];
+
+            // 3. Find one of our horizontal rivers
+            if (p.isEmpty() || p.player != player || p.side != Side::RIVER || p.orientation != Orientation::HORIZONTAL) {
+                continue;
+            }
+
+            // 4. Calculate stats for this piece
+
+            // (Stat: total) Is it in our attacking half?
+            if (y >= yStart && y <= yEnd) {
+                bs.total++;
+            }
+
+            // (Stat: near_band_edges) Is it on a row adjacent to the *opponent's*
+            // score band AND on a "side edge" column?
+            if ((y == opp_score_row - 1 || y == opp_score_row + 1) && is_side_edge_col(x)) {
+                bs.near_band_edges++;
+            }
+
+            // (Stat: run2plus) Check the piece to the right
+            if (x + 1 < cols) {
+                const auto& next_p = board[y][x + 1];
+                if (!next_p.isEmpty() && next_p.player == player && 
+                    next_p.side == Side::RIVER && next_p.orientation == Orientation::HORIZONTAL) 
+                {
+                    bs.run2plus++;
+                }
+            }
+        }
+    }
+    return bs;
+}
 
 // ---- IMPLEMENTATION OF TacticalEvaluator ----
 
@@ -372,26 +423,39 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
             }
         }
     }
-    const double FEED_CLEAR_WEIGHT = 26.0;
-    const double FEED_ONE_BLOCK_WEIGHT = 10.0;
-    const double FEED_BLOCKED_WEIGHT = -8.0;
-
-    // Get counts for both players
+    // --- [NEW] Vertical Feeder Logic ---
+    const double FEED_CLEAR_WEIGHT = 26.0;    // <- NEEDS TUNING
+    const double FEED_ONE_BLOCK_WEIGHT = 10.0;    // <- NEEDS TUNING
+    const double FEED_BLOCKED_WEIGHT = -8.0;     // <- NEEDS TUNING
     std::array<int, 3> my_feeders = river_manager->count_vertical_feeder_obstacles(board, player, rows, cols);
     std::array<int, 3> opp_feeders = river_manager->count_vertical_feeder_obstacles(board, opponent(player), rows, cols);
-
-    // Calculate the score differential
     double feeder_term = 
         ((double)my_feeders[0] - (double)opp_feeders[0]) * FEED_CLEAR_WEIGHT +
         ((double)my_feeders[1] - (double)opp_feeders[1]) * FEED_ONE_BLOCK_WEIGHT +
         ((double)my_feeders[2] - (double)opp_feeders[2]) * FEED_BLOCKED_WEIGHT;
+    // --- End of feeder logic ---
+
+    // --- [NEW] Horizontal "Beam" Logic --- Good blocking features from NEEDS TUNING
+    const double BEAM_TOTAL_WEIGHT = 28.0;
+    const double BEAM_NEAR_EDGES_WEIGHT = 85.0;
+    const double BEAM_RUN2_WEIGHT = 55.0;
+
+    BeamStats my_beams = river_manager->calculate_beam_statistics(board, player, rows, cols);
+    BeamStats opp_beams = river_manager->calculate_beam_statistics(board, opponent(player), rows, cols);
+
+    double beam_term =
+        ((double)my_beams.total - (double)opp_beams.total) * BEAM_TOTAL_WEIGHT +
+        ((double)my_beams.near_band_edges - (double)opp_beams.near_band_edges) * BEAM_NEAR_EDGES_WEIGHT +
+        ((double)my_beams.run2plus - (double)opp_beams.run2plus) * BEAM_RUN2_WEIGHT;
+    // --- End of new logic ---
 
     return static_cast<int>(
         attack_weight * attack_manager->evaluate_top_pieces_proximity(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
                 + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
-                // + feeder_term
+                // + feeder_term      <- NEEDS TUNING
+                // + beam_term        <- NEEDS TUNING very good blocking features set weights optimally
             );
     };
 }

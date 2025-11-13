@@ -117,11 +117,16 @@ public:
     int penalty_for_blocked_score_zone(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
     int evaluate_opponent_doorstep_threat(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
 };
-
+struct BeamStats {
+    int total = 0;            // Total horizontal rivers in the "attacking" half
+    int near_band_edges = 0;  // H-rivers near opponent's scoring band edges
+    int run2plus = 0;         // H-rivers that are part of a chain >= 2
+};
 class RiverNetworkManager {
 public:
     int evaluate_river_system_potential(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
     std::array<int, 3> count_vertical_feeder_obstacles(const FastBoard& board, Player player, int rows, int cols) const;
+    BeamStats calculate_beam_statistics(const FastBoard& board, Player player, int rows, int cols) const;
 private:
     std::vector<std::vector<int>> try_river_flow_path(const FastBoard& board,
     int start_x, int start_y,
