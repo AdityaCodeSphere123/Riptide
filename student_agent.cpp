@@ -21,6 +21,24 @@ std::vector<std::pair<int, int>> mine_scoring_areas(Player player, int rows, int
     return rival_win_dungeon(opponent(player), rows, cols, score_cols);
 }
 
+int count_total_stones_in_sa(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) {
+    int count = 0;
+    // Square scores at Bottom (rows bottom_score_row to rows-1)
+    // Circle scores at Top (rows 0 to top_score_row)
+    int start_y = (player == Player::SQUARE) ? bottom_score_row(rows) : 0;
+    int end_y = (player == Player::SQUARE) ? rows - 1 : top_score_row();
+
+    for (int y = start_y; y <= end_y; ++y) {
+        for (int x : score_cols) { 
+            const auto& cell = board[y][x];
+            if (!cell.isEmpty() && cell.player == player && cell.side == Side::STONE) {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
 FastBoard convert_pyboard_to_fastboard(const Board& py_board, int rows, int cols) {
     FastBoard new_board(rows, std::vector<Piece>(cols));
     for (int y = 0; y < rows; ++y) {
@@ -255,6 +273,25 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
         river_weight = 2.0;
     }
     // Small board (default) uses 10.0 and 1.0
+
+    int compaction_penalty = 0;
+    int entry_y = (player == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
+    int back_y  = (player == Player::SQUARE) ? entry_y - 1 : entry_y + 1;
+
+    // Ensure back_y is valid (SA has depth)
+    if (back_y >= 0 && back_y < rows) {
+        for (int c : score_cols) {
+            const auto& entry_cell = board[entry_y][c];
+            const auto& back_cell  = board[back_y][c];
+
+            // If Entry is blocked by US, but Back is EMPTY -> Bad State (Blockage)
+            if (!entry_cell.isEmpty() && entry_cell.player == player && entry_cell.side == Side::STONE) {
+                if (back_cell.isEmpty()) {
+                    compaction_penalty -= 5000; // Heavy penalty to force a push/move
+                }
+            }
+        }
+    }
 
     return static_cast<int>(
         attack_weight * attack_manager->evaluate_top_pieces_proximity(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
@@ -574,7 +611,34 @@ Move SearchManager::find_best_move(const FastBoard& board, int rows, int cols, c
     const Player opponent_player = agent.opp_side_; 
     const int max_search_depth = 3;
     Move best_action;
+    auto legal_moves = MoveGenerator::calculate_possible_actions(board, agent.side_, rows, cols, score_cols);
+    
+    // 2. ---- NEW: GREEDY PRIORITY CHECK (Score Now) ----
+    // If any move increases our score immediately (1 move away), take it instantly. This bypasses the expensive Alpha-Beta search.
+    int current_score = count_total_stones_in_sa(board, agent.side_, rows, cols, score_cols);
+    
+    for (const auto& move : legal_moves) {
+        // Optimization: Only simulate if the move touches the scoring rows
+        bool affects_scoring_zone = false;
+        int entry_y = (agent.side_ == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
+        
+        // Check if destination is in or near SA
+        if (std::abs(move.to[1] - entry_y) <= 1) {
+             affects_scoring_zone = true;
+        }
 
+        if (affects_scoring_zone) {
+            FastBoard next_board = BoardSimulator::get_next_board_state(board, move);
+            int new_score = count_total_stones_in_sa(next_board, agent.side_, rows, cols, score_cols);
+            
+            if (new_score > current_score) {
+                // We found a move that increases score immediately.
+                // Check if it causes an instant loss (optional safety, but greedy usually assumes scoring is best)
+                // For pure greedy requested:
+                return move; 
+            }
+        }
+    }
     transposition_table.clear(); 
 
     std::vector<ScoredMove> evaluated_moves;

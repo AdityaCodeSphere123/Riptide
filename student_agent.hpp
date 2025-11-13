@@ -84,7 +84,7 @@ inline bool is_player_scoring_slot(
     int rows, int cols,
     const std::vector<int>& scoring_columns
 ) {
-    int scoring_row = (player == Player::SQUARE) ? top_score_row() : bottom_score_row(rows);
+    int scoring_row = (player == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
     if (y != scoring_row) {
         return false;
     }
