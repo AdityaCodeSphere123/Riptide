@@ -23,11 +23,11 @@ struct Piece {
     bool empty() const { return owner == 0; }
     void clear() { owner = 0; side = 0; orientation = 0; }
 };
-using PieceMap = std::map<std::pair<int, int>, Piece>;
-using Board = std::vector<std::vector<Piece>>;
+using MpPosition = std::map<std::pair<int, int>, Piece>;
+using GameBoard = std::vector<std::vector<Piece>>;
 
-// --- Move struct ---
-struct Move {
+// --- Played struct ---
+struct Played {
     std::string action;
     std::vector<int> from;
     std::vector<int> to;
@@ -35,7 +35,7 @@ struct Move {
     std::uint8_t orientation;
 
     // Add a simple equality operator for TT and killer moves
-    bool operator==(const Move& o) const {
+    bool operator==(const Played& o) const {
         if (action != o.action || from != o.from || to != o.to) return false;
         if (action == "push") return pushed_to == o.pushed_to;
         if (action == "flip") return orientation == o.orientation;
@@ -46,17 +46,11 @@ struct Move {
 // --- TT Types ---
 enum NodeType { EXACT, LOWER_BOUND, UPPER_BOUND };
 
-struct TTEntry {
+struct TranspositionTble {
     double score;
     int depth;
-    Move best_move;
+    Played best_move;
     NodeType type;
-};
-
-// --- NEW: Logging struct from friend's code ---
-struct RootMoveLog {
-    Move mv;
-    double eval;
 };
 
 // --- Helper Function Declarations ---
@@ -98,7 +92,7 @@ class StudentAgent {
 public:
     StudentAgent(std::string side);
 
-    Move choose(const Board& board, 
+    Played choose(const GameBoard& board, 
                 int rows, 
                 int cols, 
                 const std::vector<int>& score_cols, 
@@ -121,7 +115,7 @@ public:
     std::vector<std::vector<double>> gradient_circle; // <-- NEW
     std::vector<std::vector<double>> gradient_square; // <-- NEW
 
-    std::unordered_map<uint64_t, TTEntry> transposition_table;
+    std::unordered_map<uint64_t, TranspositionTble> transposition_table;
 
     // --- NEW: Logging members from friend's code ---
     uint64_t nodes_visited;
@@ -130,13 +124,12 @@ public:
     uint64_t alpha_updates;
     std::chrono::duration<double, std::milli> time_in_evaluate_ms;
     std::chrono::duration<double, std::milli> time_in_movegen_ms;
-    std::vector<RootMoveLog> root_move_logs;
 
     // --- Core AI Functions (Declarations only) ---
-    std::pair<Move, double> minimax(
-        Board& board,
-        PieceMap& my_pieces,
-        PieceMap& opp_pieces,
+    std::pair<Played, double> play_moves(
+        GameBoard& board,
+        MpPosition& my_pieces,
+        MpPosition& opp_pieces,
         int depth,
         std::string owner,
         double alpha,
@@ -147,22 +140,22 @@ public:
     );
 
     double evaluate(
-        Board& board,
-        PieceMap& my_pieces,
-        PieceMap& opp_pieces,
+        GameBoard& board,
+        MpPosition& my_pieces,
+        MpPosition& opp_pieces,
         int rows, int cols, const std::vector<int>& score_cols
     );
 
     double fast_move_score(
-        const Move& m,
-        const Board& board,
+        const Played& m,
+        const GameBoard& board,
         const std::string& owner,
         int rows, int cols, const std::vector<int>& score_cols
     );
 
     // --- Zobrist Hashing (Declarations only) ---
     void initialize_zobrist_table(int max_rows, int max_cols);
-    uint64_t calculate_zobrist_hash(const Board& board, int rows, int cols);
+    uint64_t calculate_zobrist_hash(const GameBoard& board, int rows, int cols);
     int get_piece_index(const Piece& piece);
 
     // --- Heuristic Generation (Declarations only) ---
@@ -171,6 +164,43 @@ public:
         int rows, int cols, const std::vector<std::pair<int, int>>& start_nodes
     );
     void generate_gradient_grids(int rows, int cols, const std::vector<int>& score_cols); // <-- NEW
+
+    // --- Transposition Table Management ---
+    void store_transposition_entry(
+        uint64_t position_hash,
+        double position_score,
+        int search_depth,
+        const Played& optimal_move,
+        double original_alpha,
+        double current_beta
+    );
+
+    // --- Move Application and Evaluation Helpers ---
+    double evaluate_move_on_board(
+        const Played& candidate_move,
+        GameBoard& game_board,
+        MpPosition& current_player_pieces,
+        MpPosition& opposing_player_pieces,
+        MpPosition& allied_pieces,
+        MpPosition& enemy_pieces,
+        const std::string& active_player,
+        int board_rows,
+        int board_cols,
+        const std::vector<int>& scoring_columns
+    );
+
+    Played select_best_from_tied_moves(
+        const std::vector<Played>& tied_moves,
+        GameBoard& game_board,
+        MpPosition& current_player_pieces,
+        MpPosition& opposing_player_pieces,
+        MpPosition& allied_pieces,
+        MpPosition& enemy_pieces,
+        const std::string& active_player,
+        int board_rows,
+        int board_cols,
+        const std::vector<int>& scoring_columns
+    );
 };
 
 #endif // STUDENT_AGENT_HPP
