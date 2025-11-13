@@ -115,6 +115,7 @@ public:
 class DefenseManager {
 public:
     int penalty_for_blocked_score_zone(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
+    int evaluate_opponent_doorstep_threat(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
 };
 
 class RiverNetworkManager {

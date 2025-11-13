@@ -134,7 +134,45 @@ int DefenseManager::penalty_for_blocked_score_zone(const FastBoard& board, Playe
     }
     return penalty;
 }
+// ---- [NEW] IMPLEMENTATION of Doorstep Threat ----
+int DefenseManager::evaluate_opponent_doorstep_threat(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const {
+    const Player opponent_player = opponent(player);
+    
+    // 1. Find the opponent's scoring row and the "threat" row right in front of it
+    const int opp_score_row = (opponent_player == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
+    const int threat_row = (opponent_player == Player::SQUARE) ? opp_score_row - 1 : opp_score_row + 1;
 
+    // Ensure threat_row is valid
+    if (!within_board_limits(0, threat_row, rows, cols)) {
+        return 0; // Threat row is off the board, no threat possible
+    }
+
+    double total_penalty = 0.0;
+    // This is the massive penalty from your friend's code
+    const double OPP_DOORSTEP_WEIGHT = -30000.0; 
+
+    // 2. Check every column in the scoring area
+    for (int x : score_cols) {
+        
+        // 3. Is there an opponent stone in the threat row?
+        const auto& threat_piece = board[threat_row][x];
+        if (threat_piece.isEmpty() || threat_piece.player != opponent_player || threat_piece.side != Side::STONE) {
+            continue; // Not an opponent stone, no threat from this cell
+        }
+
+        // 4. OK, there's an opponent stone. Can it score next turn?
+        // It can score if the destination cell (on the score line) is
+        // either (A) Empty, or (B) Occupied by *our* stone (which it can push).
+        const auto& dest_cell = board[opp_score_row][x];
+
+        if (dest_cell.isEmpty() || (dest_cell.player == player && dest_cell.side == Side::STONE)) {
+            // THREAT DETECTED. Apply penalty.
+            total_penalty += OPP_DOORSTEP_WEIGHT;
+        }
+    }
+    
+    return static_cast<int>(total_penalty);
+}
 // ---- IMPLEMENTATION OF RiverNetworkManager ----
 
 int RiverNetworkManager::evaluate_river_system_potential(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const {
@@ -297,6 +335,7 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
         attack_weight * attack_manager->evaluate_top_pieces_proximity(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
+                + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
             );
     };
 }
