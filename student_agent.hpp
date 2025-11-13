@@ -110,6 +110,7 @@ FastBoard convert_pyboard_to_fastboard(const Board& py_board, int rows, int cols
 class AttackManager {
 public:
     int evaluate_top_pieces_proximity(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
+    std::array<int, 9> get_distance_histogram(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
 };
 
 class DefenseManager {

@@ -119,6 +119,31 @@ int AttackManager::evaluate_top_pieces_proximity(const FastBoard& board, Player 
     }
     return static_cast<int>(friendly_weight * friendly_score_component + opponent_weight * opponent_score_component);
 }
+// ---- [NEW] IMPLEMENTATION of Distance Histogram ----
+std::array<int, 9> AttackManager::get_distance_histogram(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const {
+    std::array<int, 9> h{}; // Zero-initialized
+    
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            const auto& p = board[y][x];
+            
+            // Only count *this player's* stones
+            if (p.isEmpty() || p.player != player || p.side != Side::STONE) {
+                continue;
+            }
+
+            // Get distance (this is our equivalent of Hilaan's distanceGrid)
+            int d = distance_to_own_scoring_area(x, y, player, rows, cols, score_cols);
+            
+            // Clamp distance to fit in the 0-8 buckets
+            if (d < 0) d = 0; // Should not happen, but good for safety
+            if (d > 8) d = 8;
+            
+            h[d]++;
+        }
+    }
+    return h;
+}
 
 // ---- IMPLEMENTATION OF DefenseManager ----
 
@@ -448,9 +473,30 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
         ((double)my_beams.near_band_edges - (double)opp_beams.near_band_edges) * BEAM_NEAR_EDGES_WEIGHT +
         ((double)my_beams.run2plus - (double)opp_beams.run2plus) * BEAM_RUN2_WEIGHT;
     // --- End of new logic ---
+    // --- [NEW] Distance Histogram ("Stage") Logic ---
+    // This REPLACES the old evaluate_top_pieces_proximity
+    const double BUCKET1_WEIGHT = 9.0;
+    const double BUCKET2_WEIGHT = 8.0;
+    const double BUCKET3_WEIGHT = 6.0;
+    const double BUCKET4_WEIGHT = 4.0;
+    // Note: We only score buckets 1-4, matching Hilaan's code.
+    // Bucket 0 is "in scoring area" (handled by win checks)
+    // Buckets 5+ are "too far" to be weighted heavily.
 
+    std::array<int, 9> my_hist = attack_manager->get_distance_histogram(board, player, rows, cols, score_cols);
+    std::array<int, 9> opp_hist = attack_manager->get_distance_histogram(board, opponent(player), rows, cols, score_cols);
+    
+    // This score is a differential. We *reward* having more pieces in
+    // close-proximity buckets (1-4) than the opponent.
+    double stage_term =
+        ((double)my_hist[1] - (double)opp_hist[1]) * BUCKET1_WEIGHT +
+        ((double)my_hist[2] - (double)opp_hist[2]) * BUCKET2_WEIGHT +
+        ((double)my_hist[3] - (double)opp_hist[3]) * BUCKET3_WEIGHT +
+        ((double)my_hist[4] - (double)opp_hist[4]) * BUCKET4_WEIGHT;
+    // --- End of new logic ---
     return static_cast<int>(
         attack_weight * attack_manager->evaluate_top_pieces_proximity(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
+            // stage_term
                 + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
                 + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
