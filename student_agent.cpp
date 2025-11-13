@@ -174,7 +174,49 @@ int DefenseManager::evaluate_opponent_doorstep_threat(const FastBoard& board, Pl
     return static_cast<int>(total_penalty);
 }
 // ---- IMPLEMENTATION OF RiverNetworkManager ----
+std::array<int, 3> RiverNetworkManager::count_vertical_feeder_obstacles(const FastBoard& board, Player player, int rows, int cols) const {
+    std::array<int, 3> cnt{0, 0, 0};
+    
+    // 1. Get the target scoring row for this player
+    // (Square scores at bottom, Circle scores at top)
+    const int targetRow = (player == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
 
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            const auto& p = board[y][x];
+            
+            // 2. Find one of our vertical rivers
+            if (p.isEmpty() || p.player != player || p.side != Side::RIVER || p.orientation != Orientation::VERTICAL) {
+                continue;
+            }
+
+            // 3. Count obstacles between here and the target row
+            int ob = 0;
+            int y0 = std::min(y, targetRow);
+            int y1 = std::max(y, targetRow);
+
+            for (int yy = y0; yy <= y1; ++yy) {
+                if (yy == y) continue; // Skip the river's own square
+                
+                const auto& cell = board[yy][x];
+                if (cell.isEmpty()) continue;
+
+                // An obstacle is ANY stone or ANY horizontal river
+                if (cell.side == Side::STONE || cell.orientation == Orientation::HORIZONTAL) {
+                    ob++;
+                }
+            }
+
+            // 4. Bucket the result
+            if (ob >= 2) {
+                cnt[2]++;
+            } else {
+                cnt[ob]++;
+            }
+        }
+    }
+    return cnt;
+}
 int RiverNetworkManager::evaluate_river_system_potential(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const {
     int friendly_score_component = 0;
     int opponent_score_component = 0;
@@ -330,12 +372,26 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
             }
         }
     }
+    const double FEED_CLEAR_WEIGHT = 26.0;
+    const double FEED_ONE_BLOCK_WEIGHT = 10.0;
+    const double FEED_BLOCKED_WEIGHT = -8.0;
+
+    // Get counts for both players
+    std::array<int, 3> my_feeders = river_manager->count_vertical_feeder_obstacles(board, player, rows, cols);
+    std::array<int, 3> opp_feeders = river_manager->count_vertical_feeder_obstacles(board, opponent(player), rows, cols);
+
+    // Calculate the score differential
+    double feeder_term = 
+        ((double)my_feeders[0] - (double)opp_feeders[0]) * FEED_CLEAR_WEIGHT +
+        ((double)my_feeders[1] - (double)opp_feeders[1]) * FEED_ONE_BLOCK_WEIGHT +
+        ((double)my_feeders[2] - (double)opp_feeders[2]) * FEED_BLOCKED_WEIGHT;
 
     return static_cast<int>(
         attack_weight * attack_manager->evaluate_top_pieces_proximity(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
                 + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
+                // + feeder_term
             );
     };
 }

@@ -121,6 +121,7 @@ public:
 class RiverNetworkManager {
 public:
     int evaluate_river_system_potential(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
+    std::array<int, 3> count_vertical_feeder_obstacles(const FastBoard& board, Player player, int rows, int cols) const;
 private:
     std::vector<std::vector<int>> try_river_flow_path(const FastBoard& board,
     int start_x, int start_y,
