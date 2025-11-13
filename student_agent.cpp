@@ -14,7 +14,6 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <array>
-#include <chrono> // For logging
 
 // --- Namespaces ---
 using namespace std;
@@ -28,12 +27,12 @@ const int MAX_BOARD_COLS_SEARCH = 12;
 const int MAX_BOARD_ROWS_ZOBRIST = 17;
 const int MAX_BOARD_COLS_ZOBRIST = 16;
 
-// --- EPOCH Caching System ---
-static thread_local uint64_t EPOCH = 1;
+// --- EPOCH Caching System (Single-threaded static variables) ---
+static uint64_t EPOCH = 1;
 struct EpochDouble { uint64_t epoch; double val; };
-static thread_local unordered_map<uint64_t, EpochDouble> cache_lane_gain_circle;
-static thread_local unordered_map<uint64_t, EpochDouble> cache_lane_gain_square;
-static thread_local unordered_map<uint64_t, EpochDouble> cache_min_opp_goal_dist;
+static unordered_map<uint64_t, EpochDouble> cache_lane_gain_circle;
+static unordered_map<uint64_t, EpochDouble> cache_lane_gain_square;
+static unordered_map<uint64_t, EpochDouble> cache_min_opp_goal_dist;
 
 // --- Played Ordering Heuristics ---
 enum MoveCategory : uint8_t { PASSIVE=0, POSITIONAL=1, AGGRESSIVE=2, WINNING=3 };
@@ -108,16 +107,8 @@ Played StudentAgent::choose(const GameBoard& board,
                           float current_player_time, 
                           float opponent_time) 
 {
-    // --- Reset logging variables (from friend's code) ---
-    this->nodes_visited = 0; 
-    this->internal_nodes_visited = 0;
-    this->beta_cutoffs = 0;
-    this->alpha_updates = 0;
-    this->time_in_evaluate_ms = std::chrono::duration<double, std::milli>::zero();
-    this->time_in_movegen_ms = std::chrono::duration<double, std::milli>::zero();
-    
     // --- Clear Transposition Table for the new turn ---
-    // this->transposition_table.clear();
+    this->transposition_table.clear();
 
     // 1. Initialize Heuristic Grids (if board size changed)
     if (this->distance_grid_circle.empty() || this->distance_grid_circle.size() != rows) {
@@ -143,7 +134,8 @@ Played StudentAgent::choose(const GameBoard& board,
     uint64_t current_hash = calculate_zobrist_hash(board, rows, cols);
     game_history_hashes.insert(current_hash);
     
-    // 3. Call Minimax
+    // 3. Call Minimax with logging
+    std::cerr << "\n========== STARTING SEARCH (Depth=" << depth << ", Player=" << MY_SIDE << ") ==========\n" << std::endl;
     GameBoard search_board = board;
     int search_depth = depth;
     auto result = this->play_moves(
@@ -154,8 +146,23 @@ Played StudentAgent::choose(const GameBoard& board,
         rows, cols, score_cols
     );
     Played best_move = result.first;
+    double best_eval = result.second;
 
+    // Log the final best move
+    std::cerr << "\n========== SEARCH COMPLETE ==========\n";
+    std::cerr << "Best Move Selected: ";
+    if (!best_move.action.empty()) {
+        std::cerr << "Action: " << best_move.action;
+        if (!best_move.from.empty()) std::cerr << ", From: [" << best_move.from[0] << ", " << best_move.from[1] << "]";
+        if (!best_move.to.empty()) std::cerr << ", To: [" << best_move.to[0] << ", " << best_move.to[1] << "]";
+        if (!best_move.pushed_to.empty()) std::cerr << ", Pushed_to: [" << best_move.pushed_to[0] << ", " << best_move.pushed_to[1] << "]";
+        if (best_move.orientation != 0) std::cerr << ", Orientation: " << (int)best_move.orientation;
+    } else {
+        std::cerr << "(No move found)";
+    }
+    std::cerr << "\nEvaluation Score: " << best_eval << "\n" << std::endl;
     
+
     GameBoard next_board_state = board;
     if (!best_move.action.empty()) {
         if (best_move.action == "move") {
@@ -1048,8 +1055,6 @@ double StudentAgent::evaluate(vector<vector<Piece>>& board,
                               MpPosition& opp_pieces,
                               int rows, int cols, const vector<int>& score_cols)
 {
-    auto start_time = chrono::high_resolution_clock::now(); // For logging
-
     // --- Determine owner codes based on player side ---
     uint8_t allied_player_code;
     uint8_t enemy_player_code;
@@ -1741,17 +1746,16 @@ double StudentAgent::evaluate(vector<vector<Piece>>& board,
     const double WEIGHT_perimeter_control = 7.0;  // Bonus for opponent pieces on edges (easier to block)
     double edge_term = (opp_perimeter_pieces - my_perimeter_pieces) * WEIGHT_perimeter_control;
     
-    auto end_time = chrono::high_resolution_clock::now();
-    this->time_in_evaluate_ms += (end_time - start_time);
-    
     // === FINAL SCORE AGGREGATION ===
     // Weight: Game completion rewards/penalties
     const double REWARD_completed_stone = 50000.0;    // Massive reward for each stone that reached goal
     const double PENALTY_opponent_scored = -100000.0; // Critical penalty for each opponent stone scored
     
-    return (my_done * REWARD_completed_stone) + (opp_scored * PENALTY_opponent_scored) + offensive_score +
-           defensive_score + corridor_term + beam_term + feeder_term +
-           stage_term + edge_term - opp_path_penalty - opp_doorstep_penalty;
+    double completion_score = (my_done * REWARD_completed_stone) + (opp_scored * PENALTY_opponent_scored);
+    double final_score = completion_score + offensive_score + defensive_score + corridor_term + 
+                        beam_term + feeder_term + stage_term + edge_term - opp_path_penalty - opp_doorstep_penalty;
+    
+    return final_score;
 }
 
 double StudentAgent::fast_move_score(const Played& m,
@@ -2289,7 +2293,6 @@ pair<Played,double> StudentAgent::play_moves(
             history_entry.second /= 2;
         }
     }
-    this->internal_nodes_visited++;
     
     double initial_alpha = alpha_value;
     uint64_t board_hash = this->calculate_zobrist_hash(game_board, board_rows, board_cols);
@@ -2325,7 +2328,6 @@ pair<Played,double> StudentAgent::play_moves(
     }
     bool reached_leaf = (current_depth == 0);
     if (reached_leaf) {
-        this->nodes_visited++;
         return {Played(), this->evaluate(game_board, allied_pieces, enemy_pieces, board_rows, board_cols, scoring_columns)};
     }
 
@@ -2350,8 +2352,6 @@ pair<Played,double> StudentAgent::play_moves(
     vector<RankedAction> ranked_move_list;
     ranked_move_list.reserve(256);
     const vector<pair<int,int>> DIRECTION_OFFSETS = {{1,0},{-1,0},{0,1},{0,-1}};
-
-    auto move_generation_start_time = chrono::high_resolution_clock::now();
 
     // Fast scoring container (first pass - lightweight evaluation)
     struct FastScore { double cheap_value; Played action_move; MoveCategory priority_class; };
@@ -2939,9 +2939,6 @@ pair<Played,double> StudentAgent::play_moves(
         ++final_eval_index;
     }
 
-    auto move_gen_end = chrono::high_resolution_clock::now();
-    this->time_in_movegen_ms += (move_gen_end - move_generation_start_time);
-
 
     // --- OPTIMIZATION: MOVE ORDERING ---
     if (transposition_iterator != this->transposition_table.end()) {
@@ -3032,6 +3029,12 @@ pair<Played,double> StudentAgent::play_moves(
     double min_eval =  numeric_limits<double>::infinity();
     vector<Played> best_moves;
     best_moves.reserve(8);
+
+    // Log root level move evaluations
+    bool is_root = (current_depth == maximum_depth);
+    if (is_root) {
+        std::cerr << "\n--- Evaluating " << ranked_move_list.size() << " candidate moves at ROOT ---\n" << std::endl;
+    }
 
     int move_test_index = 0;
     while (move_test_index < (int)ranked_move_list.size()) {
@@ -3172,6 +3175,16 @@ pair<Played,double> StudentAgent::play_moves(
             current_player_pieces[from] = o;
         }
 
+        // Log each move evaluation at root level
+        if (is_root) {
+            std::cerr << "Move #" << (move_test_index + 1) << ": {action: '" << cur.action << "'";
+            if (!cur.from.empty()) std::cerr << ", from: [" << cur.from[0] << ", " << cur.from[1] << "]";
+            if (!cur.to.empty()) std::cerr << ", to: [" << cur.to[0] << ", " << cur.to[1] << "]";
+            if (!cur.pushed_to.empty()) std::cerr << ", pushed_to: [" << cur.pushed_to[0] << ", " << cur.pushed_to[1] << "]";
+            if (cur.orientation != 0) std::cerr << ", orientation: " << (int)cur.orientation;
+            std::cerr << "} => Score: " << eval << std::endl;
+        }
+
         if (active_player == MY_SIDE) {
             if (eval > max_eval) {
                 max_eval = eval;
@@ -3182,7 +3195,6 @@ pair<Played,double> StudentAgent::play_moves(
             }
             if (eval > alpha_value) {
                 alpha_value = eval;
-                this->alpha_updates++;
             }
         } else {
             if (eval < min_eval) {
@@ -3194,11 +3206,9 @@ pair<Played,double> StudentAgent::play_moves(
             }
             if (eval < beta_value) {
                 beta_value = eval;
-                this->alpha_updates++;
-            } // (friend's code had alpha_updates here, seems like a bug, but I'll keep it)
+            }
         }
         if (alpha_value >= beta_value) {
-            this->beta_cutoffs++;
             if (!match_destination(cur, primary_killer[plyIndex])) { 
                 secondary_killer[plyIndex] = primary_killer[plyIndex]; 
                 primary_killer[plyIndex] = cur; 
@@ -3215,6 +3225,20 @@ pair<Played,double> StudentAgent::play_moves(
         final_eval = max_eval;
     } else {
         final_eval = min_eval;
+    }
+
+    // Log best moves at root
+    if (is_root && !best_moves.empty()) {
+        std::cerr << "\n--- Best moves found (tied with score " << final_eval << "): " << best_moves.size() << " move(s) ---" << std::endl;
+        for (size_t i = 0; i < best_moves.size(); ++i) {
+            const auto& m = best_moves[i];
+            std::cerr << "  Candidate " << (i+1) << ": {action: '" << m.action << "'";
+            if (!m.from.empty()) std::cerr << ", from: [" << m.from[0] << ", " << m.from[1] << "]";
+            if (!m.to.empty()) std::cerr << ", to: [" << m.to[0] << ", " << m.to[1] << "]";
+            if (!m.pushed_to.empty()) std::cerr << ", pushed_to: [" << m.pushed_to[0] << ", " << m.pushed_to[1] << "]";
+            if (m.orientation != 0) std::cerr << ", orientation: " << (int)m.orientation;
+            std::cerr << "}" << std::endl;
+        }
     }
 
     // --- Select final move from best candidates ---
@@ -3257,6 +3281,7 @@ pair<Played,double> StudentAgent::play_moves(
 
     return {final_best_move, final_eval};
 }
+
 // ============================================================================
 // PYBIND11 MODULE DEFINITION
 // ============================================================================

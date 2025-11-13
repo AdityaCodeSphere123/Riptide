@@ -1,874 +1,1014 @@
+"""
+Student Agent Implementation for River and Stones Game
+
+This file contains the essential utilities and template for implementing your AI agent.
+Your task is to complete the StudentAgent class with intelligent move selection.
+
+Game Rules:
+- Goal: Get 4 of your stones into the opponent's scoring area
+- Pieces can be stones or rivers (horizontal/vertical orientation)  
+- Actions: move, push, flip (stone↔️river), rotate (river orientation)
+- Rivers enable flow-based movement across the board
+
+Your Task:
+Implement the choose() method in the StudentAgent class to select optimal moves.
+You may add any helper methods and modify the evaluation function as needed.
+"""
+
 import random
-from typing import List, Dict, Any, Tuple, Optional
-from abc import ABC, abstractmethod
 import copy
+from typing import List, Dict, Any, Optional, Tuple
+from abc import ABC, abstractmethod
 from collections import deque
+import time
+
+W = 50000 #parameter for scoring
+
+
+# ==================== GAME UTILITIES ====================
+# Essential utility functions for game state analysis
+
+
+def agent_undo_move(board, move: Dict[str, Any], currdirection) -> None:
+    action = move.get("action")
+    if action == "move":
+        fr = move.get("from")
+        to = move.get("to")
+        pushed_to = move.get("pushed_to", None)
+        fx, fy = int(fr[0]), int(fr[1])
+        tx, ty = int(to[0]), int(to[1])
+        board[fy][fx] = board[ty][tx].copy()
+        board[ty][tx] = None
+        if pushed_to:
+            ptx, pty = int(pushed_to[0]), int(pushed_to[1])
+            board[ty][tx] = board[pty][ptx].copy()
+            board[pty][ptx] = None
+        # Undo move: move piece back
+        
+    elif action == "push":
+        fr = move.get("from")
+        to = move.get("to")
+        pushed_to = move.get("pushed_to")
+        fx, fy = int(fr[0]), int(fr[1])
+        tx, ty = int(to[0]), int(to[1])
+        px, py = int(pushed_to[0]), int(pushed_to[1])
+        # Undo push: move pushed piece back
+        board[fy][fx] = board[ty][tx].copy()
+        if currdirection:
+            board[fy][fx].orientation = currdirection
+            board[fy][fx].side = "river"
+        board[ty][tx] = board[py][px].copy()
+        board[py][px] = None
+        # Undo move: move piece back
+        
+    elif action == "flip":
+        fr = move.get("from")
+        fx, fy = int(fr[0]), int(fr[1])
+        piece = board[fy][fx]
+        if piece.side == "river":
+            # Undo flip: river -> stone
+            piece.side = "stone"
+            piece.orientation = None
+        else:
+            # Undo flip: stone -> river
+            piece.side = "river"
+            ori = currdirection
+            piece.orientation = ori
+    elif action == "rotate":
+        fr = move.get("from")
+        fx, fy = int(fr[0]), int(fr[1])
+        piece = board[fy][fx]
+        # Undo rotate: revert orientation
+        piece.orientation = "horizontal" if piece.orientation == "vertical" else "vertical"
+    pass  # Implementing undo would require storing previous states or move details
 
 def in_bounds(x: int, y: int, rows: int, cols: int) -> bool:
+    """Check if coordinates are within board boundaries."""
     return 0 <= x < cols and 0 <= y < rows
 
-
 def score_cols_for(cols: int) -> List[int]:
+    """Get the column indices for scoring areas."""
     w = 4
     start = max(0, (cols - w) // 2)
     return list(range(start, start + w))
 
-
 def top_score_row() -> int:
+    """Get the row index for Circle's scoring area."""
     return 2
 
+TOP_SCORE_ROW = top_score_row()
 
 def bottom_score_row(rows: int) -> int:
+    """Get the row index for Square's scoring area."""
     return rows - 3
 
+BOTTOM_SCORE_ROW = bottom_score_row(13)  # Example for 13 rows; adjust as needed
 
 def is_opponent_score_cell(x: int, y: int, player: str, rows: int, cols: int, score_cols: List[int]) -> bool:
+    """Check if a cell is in the opponent's scoring area."""
     if player == "circle":
-        return (y == bottom_score_row(rows)) and (x in score_cols)
+        return (y == BOTTOM_SCORE_ROW) and (x in score_cols)
     else:
-        return (y == top_score_row()) and (x in score_cols)
-
+        return (y == TOP_SCORE_ROW) and (x in score_cols)
 
 def is_own_score_cell(x: int, y: int, player: str, rows: int, cols: int, score_cols: List[int]) -> bool:
+    """Check if a cell is in the player's own scoring area."""
     if player == "circle":
-        return (y == top_score_row()) and (x in score_cols)
+        return (y == TOP_SCORE_ROW) and (x in score_cols)
     else:
-        return (y == bottom_score_row(rows)) and (x in score_cols)
-
+        return (y == BOTTOM_SCORE_ROW) and (x in score_cols)
 
 def get_opponent(player: str) -> str:
+    """Get the opponent player identifier."""
     return "square" if player == "circle" else "circle"
 
+# ==================== MOVE GENERATION HELPERS ====================
 
-def generate_all_moves_basic(board, player, rows, cols, score_cols):
-    moves = []
+# def get_valid_moves_for_piece(board, x: int, y: int, player: str, rows: int, cols: int, score_cols: List[int]) -> List[Dict[str, Any]]:
+#     """
+#     Generate all valid moves for a specific piece.
+    
+#     Args:
+#         board: Current board state
+#         x, y: Piece position
+#         player: Current player
+#         rows, cols: Board dimensions
+#         score_cols: Scoring column indices
+    
+#     Returns:
+#         List of valid move dictionaries
+#     """
+#     moves = []
+#     piece = board[y][x]
+    
+#     if piece is None or piece.owner != player:
+#         return moves
+    
+#     directions = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    
+#     if piece.side == "stone":
+#         # Stone movement
+#         for dx, dy in directions:
+#             nx, ny = x + dx, y + dy
+#             if not in_bounds(nx, ny, rows, cols):
+#                 continue
+            
+#             if is_opponent_score_cell(nx, ny, player, rows, cols, score_cols):
+#                 continue
+            
+#             if board[ny][nx] is None:
+#                 # Simple move
+#                 moves.append({"action": "move", "from": [x, y], "to": [nx, ny]})
+#             elif board[ny][nx].owner != player:
+#                 # Push move
+#                 px, py = nx + dx, ny + dy
+#                 if (in_bounds(px, py, rows, cols) and 
+#                     board[py][px] is None and 
+#                     not is_opponent_score_cell(px, py, player, rows, cols, score_cols)):
+#                     moves.append({"action": "push", "from": [x, y], "to": [nx, ny], "pushed_to": [px, py]})
+        
+#         # Stone to river flips
+#         for orientation in ["horizontal", "vertical"]:
+#             moves.append({"action": "flip", "from": [x, y], "orientation": orientation})
+    
+#     else:  # River piece
+#         # River to stone flip
+#         moves.append({"action": "flip", "from": [x, y]})
+        
+#         # River rotation
+#         moves.append({"action": "rotate", "from": [x, y]})
+    
+#     return moves
+# student wala
+# def generate_all_moves(board: List[List[Any]], player: str, rows: int, cols: int, score_cols: List[int]) -> List[Dict[str, Any]]:
+#     """
+#     Generate all legal moves for the current player.
+    
+#     Args:
+#         board: Current board state
+#         player: Current player ("circle" or "square")
+#         rows, cols: Board dimensions
+#         score_cols: Scoring column indices
+    
+#     Returns:
+#         List of all valid move dictionaries
+#     """
+#     all_moves = []
+    
+#     for y in range(rows):
+#         for x in range(cols):
+#             piece = board[y][x]
+#             if piece and piece.owner == player:
+#                 piece_moves = get_valid_moves_for_piece(board, x, y, player, rows, cols, score_cols)
+#                 all_moves.extend(piece_moves)
+    
+#     return all_moves
+# from game engine
 
+def get_river_flow_destinations(board:List[List[Any]],
+                                rx:int, ry:int, sx:int, sy:int, player:str,
+                                rows:int, cols:int, score_cols:List[int],
+                                river_push:bool=False) -> List[Tuple[int,int]]:
+    destinations=[]; visited=set(); queue=[(rx,ry)]
+    while queue:
+        x,y = queue.pop()
+        if (x,y) in visited or not in_bounds(x,y,rows,cols): continue
+        visited.add((x,y))
+        cell = board[y][x]
+        if river_push and x==rx and y==ry:
+            cell = board[sy][sx]
+        if cell is None:
+            if is_opponent_score_cell(x,y,player,rows,cols,score_cols):
+                # block entering opponent score
+                pass
+            else:
+                destinations.append((x,y))
+            continue
+        if cell.side != "river":
+            continue
+        dirs = [(1,0),(-1,0)] if cell.orientation == "horizontal" else [(0,1),(0,-1)]
+        for dx,dy in dirs:
+            nx, ny = x+dx, y+dy
+            while in_bounds(nx,ny,rows,cols):
+                if is_opponent_score_cell(nx,ny,player,rows,cols,score_cols):
+                    break
+                next_cell = board[ny][nx]
+                if next_cell is None:
+                    destinations.append((nx,ny)); nx += dx; ny += dy; continue
+                if nx==sx and ny==sy:
+                    nx += dx; ny += dy; continue
+                if next_cell.side == "river":
+                    queue.append((nx,ny)); break
+                break
+    out=[]; seen=set()
+    for d in destinations:
+        if d not in seen:
+            seen.add(d); out.append(d)
+    return out
+
+def calcflow(board:List[List[Any]],
+                                sx:int, sy:int, player:str,
+                                rows:int, cols:int, score_cols:List[int]) -> List[Tuple[int,int]]:
+    # if board[sy][sx].side == "river": return []
+    destinations=[]; visited=[[0 for _ in range(cols)] for _ in range(rows)]
+    directions = [(1,0),(-1,0),(0,1),(0,-1)]
+    queue = []
+    for dx,dy in directions:
+        nx, ny = sx+dx, sy+dy
+        if in_bounds(nx,ny,rows,cols) and (board[ny][nx] is None or (board[ny][nx] is not None and board[ny][nx].side == "river")):
+            queue.append((nx,ny))
+    while queue:
+        x,y = queue.pop()
+        if visited[y][x] or not in_bounds(x,y,rows,cols): continue
+        visited[y][x] = 1
+        cell = board[y][x]
+        # if river_push and x==rx and y==ry:
+        #     cell = board[sy][sx]
+        if cell is None:
+            if is_opponent_score_cell(x,y,player,rows,cols,score_cols):
+                # block entering opponent score
+                pass
+            else:
+                visited[y][x] = 1
+                destinations.append((x,y))
+            continue
+        if cell.side != "river":
+            continue
+        dirs = [(1,0),(-1,0)] if cell.orientation == "horizontal" else [(0,1),(0,-1)]
+        for dx,dy in dirs:
+            nx, ny = x+dx, y+dy
+            while in_bounds(nx,ny,rows,cols):
+                if is_opponent_score_cell(nx,ny,player,rows,cols,score_cols):
+                    break
+                next_cell = board[ny][nx]
+                if next_cell is None:
+                    if not visited[ny][nx]: destinations.append((nx,ny));visited[ny][nx] = 1
+                    nx += dx; ny += dy; continue
+                if nx==sx and ny==sy:
+                    break
+                if next_cell.side == "river":
+                    queue.append((nx,ny)); break
+                break
+    
+    return destinations
+
+def generate_all_moves(board:List[List[Any]],
+                       player:str, rows:int, cols:int, score_cols:List[int]) -> List[Dict[str,Any]]:
+    # This is a convenience implementation; agents have their own generators,
+    # but main provides this as well for reference or alternative usage.
+    moves=[]
+    dirs=[(1,0),(-1,0),(0,1),(0,-1)]
+    # print("starting move gen")
+    # for rows1 in board:
+    #     print([p.to_dict() if p else None for p in rows1])
     for y in range(rows):
         for x in range(cols):
+            # for rows1 in board:
+            #     print([p.to_dict() if p else None for p in rows1])
             p = board[y][x]
-            if not p or p.owner != player:
-                continue
-
-            if is_own_score_cell(x, y, player, rows, cols, score_cols):
-                if getattr(p, "side", "stone") == "river":
-                    moves.append({"action": "flip", "from": [x, y], "orientation": None})
-                continue
-
-            valid_moves = compute_valid_moves(board, x, y, player, rows, cols, score_cols)
-            for move_coord in valid_moves['moves']:
-                moves.append({"action": "move", "from": [x, y], "to": list(move_coord)})
-
-            for push_data in valid_moves['pushes']:
-                target_coord, dest_coord = push_data
-                moves.append({
-                    "action": "push",
-                    "from": [x, y],
-                    "to": list(target_coord),
-                    "pushed_to": list(dest_coord)
-                })
-
-            if getattr(p, "side", "stone") == "stone":
-                moves.append({"action": "flip", "from": [x, y], "orientation": "horizontal"})
-                moves.append({"action": "flip", "from": [x, y], "orientation": "vertical"})
+            if not p or p.owner != player: continue
+            
+            if p.side == "stone":
+                # print("stone at", x, y)
+                for dx,dy in dirs:
+                    nx,ny = x+dx,y+dy
+                    if not in_bounds(nx,ny,rows,cols): continue
+                    if is_opponent_score_cell(nx,ny,player,rows,cols,score_cols): continue
+                    if board[ny][nx] is None:
+                        moves.append({"action":"move","from":[x,y],"to":[nx,ny]})
+                    else:
+                        target = board[ny][nx]
+                        if target.side == "river":
+                            # moves that flow through the river
+                            # print("found river at", nx, ny)
+                            flow = get_river_flow_destinations(board, nx, ny, x, y, player, rows, cols, score_cols)
+                            for d in flow:
+                                moves.append({"action":"move","from":[x,y],"to":d})
+                        else:
+                            # moves to push the stone pieces (can push self and opponent pieces both)
+                            px,py = nx+dx, ny+dy
+                            if in_bounds(px,py,rows,cols) and board[py][px] is None and not is_opponent_score_cell(px,py,target.owner,rows,cols,score_cols):
+                                moves.append({"action":"push","from":[x,y],"to":[nx,ny],"pushed_to":[px,py]})
+                # flips
+                for ori in ("horizontal","vertical"):
+                    # p.side="river"; p.orientation=ori
+                    moves.append({"action":"flip","from":[x,y],"orientation":ori})
             else:
-                moves.append({"action": "flip", "from": [x, y], "orientation": None})
-                new_orient = "vertical" if p.orientation == "horizontal" else "horizontal"
-                moves.append({"action": "rotate", "from": [x, y], "orientation": new_orient})
-
+                for dx,dy in dirs:
+                    nx,ny = x+dx,y+dy
+                    if not in_bounds(nx,ny,rows,cols): continue
+                    if is_opponent_score_cell(nx,ny,player,rows,cols,score_cols): continue
+                    if board[ny][nx] is None:
+                        moves.append({"action":"move","from":[x,y],"to":[nx,ny]})
+                    else:
+                        target = board[ny][nx]
+                        if target.side == "river":
+                            # moves that flow through the river
+                            flow = get_river_flow_destinations(board, nx, ny, x, y, player, rows, cols, score_cols)
+                            for d in flow:
+                                moves.append({"action":"move","from":[x,y],"to":d})
+                        else:
+                            # moves to push the stone pieces (can push self and opponent pieces both)
+                            # px,py = nx+dx, ny+dy
+                            flow = get_river_flow_destinations(board, x, y, nx, ny, target.owner, rows, cols, score_cols)
+                            for px, py in flow:
+                                if in_bounds(px,py,rows,cols) and board[py][px] is None and not is_opponent_score_cell(px,py,target.owner,rows,cols,score_cols):
+                                    moves.append({"action":"push","from":[x,y],"to":[nx,ny],"pushed_to":[px,py]})
+                # flip to stone side
+                moves.append({"action":"flip","from":[x,y]})
+                # rotate
+                # new_ori = "vertical" if p.orientation=="horizontal" else "horizontal"
+                # p.orientation = new_ori
+                moves.append({"action":"rotate","from":[x,y]})
     return moves
 
-
-def compute_valid_moves(board, sx, sy, player, rows, cols, score_cols):
-    dirs = [(1, 0), (-1, 0), (0, 1), (0, -1)]
-    moves = set()
-    pushes = []
-
-    if not in_bounds(sx, sy, rows, cols):
-        return {'moves': moves, 'pushes': pushes}
-
+def compute_valid_targets(board:List[List[Any]],
+                          sx:int, sy:int, player:str,
+                          rows:int, cols:int, score_cols:List[int]) -> Dict[str,Any]:
+    if not in_bounds(sx,sy,rows,cols):
+        return {'moves': set(), 'pushes': []}
     p = board[sy][sx]
-    if not p or p.owner != player:
-        return {'moves': moves, 'pushes': pushes}
-
-    for dx, dy in dirs:
-        tx, ty = sx + dx, sy + dy
-        if not in_bounds(tx, ty, rows, cols):
+    if p is None or p.owner != player:
+        return {'moves': set(), 'pushes': []}
+    moves=set(); pushes=[]
+    dirs=[(1,0),(-1,0),(0,1),(0,-1)]
+    for dx,dy in dirs:
+        tx,ty = sx+dx, sy+dy
+        if not in_bounds(tx,ty,rows,cols): continue
+        # block entering opponent score cell
+        if is_opponent_score_cell(tx,ty,player,rows,cols,score_cols):
             continue
-        if is_opponent_score_cell(tx, ty, player, rows, cols, score_cols):
-            continue
-
         target = board[ty][tx]
-
-        if not target:
-            moves.add((tx, ty))
-        elif getattr(target, "side", "stone") == "river":
+        if target is None:
+            moves.add((tx,ty))
+        elif target.side == "river":
             flow = get_river_flow_destinations(board, tx, ty, sx, sy, player, rows, cols, score_cols)
-            for dest in flow:
-                moves.add(dest)
-        elif getattr(target, "side", "stone") == "stone":
-            if getattr(p, "side", "stone") == "stone":
-                px, py = tx + dx, ty + dy
-                if (in_bounds(px, py, rows, cols) and
-                        not board[py][px] and
-                        not is_opponent_score_cell(px, py, player, rows, cols, score_cols)):
-                    pushes.append(((tx, ty), (px, py)))
+            for d in flow: moves.add(d)
+        else:
+            # stone occupied
+            if p.side == "stone":
+                px,py = tx+dx, ty+dy
+                if in_bounds(px,py,rows,cols) and board[py][px] is None and not is_opponent_score_cell(px,py,p.owner,rows,cols,score_cols):
+                    pushes.append(((tx,ty),(px,py)))
             else:
                 pushed_player = target.owner
-                flow = get_river_flow_destinations(board, tx, ty, sx, sy, pushed_player, rows, cols, score_cols, True)
-                for dest in flow:
-                    if not is_opponent_score_cell(dest[0], dest[1], player, rows, cols, score_cols):
-                        pushes.append(((tx, ty), dest))
-
+                flow = get_river_flow_destinations(board, tx, ty, sx, sy, pushed_player, rows, cols, score_cols, river_push=True)
+                for d in flow:
+                    if not is_opponent_score_cell(d[0],d[1],pushed_player,rows,cols,score_cols):
+                        pushes.append(((tx,ty),(d[0],d[1])))
     return {'moves': moves, 'pushes': pushes}
 
 
-def get_river_flow_destinations(board, rx, ry, sx, sy, player, rows, cols, score_cols, river_push=False):
-    destinations = []
-    visited = set()
-    q = [(rx, ry)]
 
-    while q:
-        x, y = q.pop(0)
-        if (x, y) in visited or not in_bounds(x, y, rows, cols):
-            continue
-        visited.add((x, y))
-
-        cell = board[sy][sx] if river_push and x == rx and y == ry else board[y][x]
-
-        if not cell:
-            if not is_opponent_score_cell(x, y, player, rows, cols, score_cols):
-                destinations.append((x, y))
-            continue
-
-        if getattr(cell, "side", "stone") != "river":
-            continue
-
-        dirs = [(1, 0), (-1, 0)] if cell.orientation == "horizontal" else [(0, 1), (0, -1)]
-
-        for dx, dy in dirs:
-            nx, ny = x + dx, y + dy
-            while in_bounds(nx, ny, rows, cols):
-                if is_opponent_score_cell(nx, ny, player, rows, cols, score_cols):
-                    break
-
-                next_cell = board[ny][nx]
-                if not next_cell:
-                    destinations.append((nx, ny))
-                    nx += dx
-                    ny += dy
-                    continue
-
-                if nx == sx and ny == sy:
-                    nx += dx
-                    ny += dy
-                    continue
-
-                if getattr(next_cell, "side", "stone") == "river":
-                    q.append((nx, ny))
-                break
-
-    out = []
-    seen = set()
-    for d in destinations:
-        if d not in seen:
-            seen.add(d)
-            out.append(d)
-
-    return out
-
-def agent_apply_move(board, move: Dict[str, Any], player: str, rows: int, cols: int, score_cols: List[int]) -> Tuple[
-    bool, str]:
+def validate_and_apply_move(board:List[List[Any]],
+                            move:Dict[str,Any],
+                            player:str,
+                            rows:int, cols:int, score_cols:List[int], player1) -> Tuple[bool, Any]:
+    if not isinstance(move, dict):
+        return False, "move must be dict"
     action = move.get("action")
-
     if action == "move":
-        return _apply_move_action(board, move, player, rows, cols, score_cols)
+        fr = move.get("from"); to = move.get("to")
+        if not fr or not to: return False, "move needs from & to"
+        fx,fy = int(fr[0]), int(fr[1]); tx,ty = int(to[0]), int(to[1])
+        if not in_bounds(fx,fy,rows,cols) or not in_bounds(tx,ty,rows,cols): return False, "oob"
+        if is_opponent_score_cell(tx,ty,player,rows,cols,score_cols): return False, "can't go into opponent score"
+        piece = board[fy][fx]
+        if piece is None or piece.owner != player: return False, "invalid piece"
+        if board[ty][tx] is None:
+            initialscore = xyscore(board, fx, fy, player1)+xyscore(board, tx, ty, player1)
+            board[ty][tx]=piece.copy(); board[fy][fx]=None
+            finalscore = xyscore(board, fx, fy, player1)+xyscore(board, tx, ty, player1)
+            return True, finalscore-initialscore
+        pushed = move.get("pushed_to")
+        if not pushed: return False, "destination occupied; pushed_to required"
+        ptx,pty = int(pushed[0]), int(pushed[1])
+        dx = tx - fx; dy = ty - fy
+        if (ptx,pty) != (tx+dx, ty+dy): return False, "invalid pushed_to"
+        if not in_bounds(ptx,pty,rows,cols): return False, "oob"
+        if is_opponent_score_cell(ptx,pty,player,rows,cols,score_cols): return False, "can't push into opponent score"
+        if board[pty][ptx] is not None: return False, "pushed_to not empty"
+        initialscore = xyscore(board, fx, fy, player1)+xyscore(board, tx, ty, player1)+xyscore(board, ptx, pty, player1)
+        board[pty][ptx] = board[ty][tx].copy(); board[ty][tx] = piece.copy(); board[fy][fx] = None
+        finalscore = xyscore(board, fx, fy, player1)+xyscore(board, tx, ty, player1)+xyscore(board, ptx, pty, player1)
+        return True, finalscore-initialscore
+
     elif action == "push":
-        return _apply_push_action(board, move, player, rows, cols, score_cols)
+        fr = move.get("from"); to = move.get("to"); pushed = move.get("pushed_to")
+        if not fr or not to or not pushed:
+            return False, "push needs from,to,pushed_to"
+
+        fx, fy = int(fr[0]), int(fr[1])
+        tx, ty = int(to[0]), int(to[1])
+        px, py = int(pushed[0]), int(pushed[1])
+
+        if not (in_bounds(fx,fy,rows,cols) and in_bounds(tx,ty,rows,cols) and in_bounds(px,py,rows,cols)):
+            return False, "oob"
+        pushed_player = board[ty][tx].owner if board[ty][tx] else None
+        if (is_opponent_score_cell(tx,ty,player,rows,cols,score_cols) or
+            is_opponent_score_cell(px,py,pushed_player,rows,cols,score_cols)):
+            return False, "push would enter opponent score cell"
+
+        piece = board[fy][fx]
+        if piece is None or piece.owner != player:
+            return False, "invalid piece"
+
+        if board[ty][tx] is None:
+            return False, "to must be occupied"
+        if board[py][px] is not None:
+            return False, "pushed_to not empty"
+
+        if piece.side == "river" and board[ty][tx].side == "river":
+            return False, "rivers cannot push rivers"
+
+        info = compute_valid_targets(board, fx, fy, player, rows, cols, score_cols)
+        valid_pairs = info['pushes']
+        if ((tx,ty), (px,py)) not in valid_pairs:
+            # print(valid_pairs)
+            # print("to",board[ty][tx].to_dict() if board[ty][tx] else None)
+            # print("from",board[fy][fx].to_dict() if board[fy][fx] else None)
+            # print("pushed",board[py][px].to_dict() if board[py][px] else None)
+            return False, "push pair invalid"
+        initialscore = xyscore(board, fx, fy, player1)+xyscore(board, tx, ty, player1)+xyscore(board, px, py, player1)
+        board[py][px] = board[ty][tx].copy()  # enemy goes to pushed_to
+        board[ty][tx] = board[fy][fx].copy()  # mover goes into enemy's cell
+        board[fy][fx] = None           # origin cleared
+        finalscore = xyscore(board, fx, fy, player1)+xyscore(board, tx, ty, player1)+xyscore(board, px, py, player1)
+        mover = board[ty][tx]
+        if mover.side == "river":
+            mover.side = "stone"
+            mover.orientation = None
+
+        return True, finalscore-initialscore
+    
+        
+
+        # if (tx,ty),(px,py) not in valid_pairs and not any(of==(tx,ty) and pf==(px,py) for of,pf in valid_pairs):
+        #     return False, "push pair invalid"
+        board[py][px] = board[ty][tx]; board[ty][tx] = board[fy][fx]; board[fy][fx] = None
+        return True, "push applied"
+
     elif action == "flip":
-        return _apply_flip_action(board, move, player, rows, cols, score_cols)
+        fr = move.get("from")
+        # print("trying to flip,", fr)
+        if not fr: return False, "flip needs from"
+        fx,fy = int(fr[0]), int(fr[1])
+        if not in_bounds(fx,fy,rows,cols): return False, "oob"
+        piece = board[fy][fx]
+        # print("gfound piece", piece)
+        if piece is None or piece.owner != player: return False, "invalid piece"
+        if piece.side == "stone":
+            ori = move.get("orientation")
+            if ori not in ("horizontal","vertical"): return False, "stone->river needs orientation"
+            # check resulting river flow doesn't reach opponent score
+            initialscore = xyscore(board, fx, fy, player1)
+            piece.side="river"; piece.orientation=ori
+            finalscore = xyscore(board, fx, fy, player)
+            # flow = get_river_flow_destinations(board, fx, fy, fx, fy, player, rows, cols, score_cols)
+            # revert for now; we will finalize only if safe
+            # piece.side="stone"; piece.orientation=None
+            # print(flow)
+            # for (dx,dy) in flow:
+            #     if is_opponent_score_cell(dx,dy,player,rows,cols,score_cols):
+            #         return False, "flip would allow flow into opponent score"
+            # commit flip
+            # piece.side="river"; piece.orientation=ori
+
+            return True, finalscore-initialscore
+        else:
+            initialscore = xyscore(board, fx, fy, player1)
+            piece.side="stone"; piece.orientation=None
+            finalscore = xyscore(board, fx, fy, player1)
+            return True, finalscore-initialscore
+
     elif action == "rotate":
-        return _apply_rotate_action(board, move, player, rows, cols, score_cols)
+        fr = move.get("from")
+        if not fr: return False, "rotate needs from"
+        fx,fy = int(fr[0]), int(fr[1])
+        if not in_bounds(fx,fy,rows,cols): return False, "oob"
+        piece = board[fy][fx]
+        if piece is None or piece.owner != player: return False, "invalid"
+        if piece.side != "river": return False, "rotate only on river"
+        piece.orientation = "horizontal" if piece.orientation=="vertical" else "vertical"
+        # flow = get_river_flow_destinations(board, fx, fy, fx, fy, player, rows, cols, score_cols)
+        # for (dx,dy) in flow:
+        #     if is_opponent_score_cell(dx,dy,player,rows,cols,score_cols):
+        #         piece.orientation = "horizontal" if piece.orientation=="vertical" else "vertical"
+        #         return False, "rotation allows flow into opponent score"
+        return True, 0
 
     return False, "unknown action"
-def _apply_move_action(board, move, player, rows, cols, score_cols):
-    fr = move.get("from")
-    to = move.get("to")
-    if not fr or not to:
-        return False, "bad move format"
-
-    fx, fy = int(fr[0]), int(fr[1])
-    tx, ty = int(to[0]), int(to[1])
-
-    if not in_bounds(fx, fy, rows, cols) or not in_bounds(tx, ty, rows, cols):
-        return False, "out of bounds"
-
-    if is_opponent_score_cell(tx, ty, player, rows, cols, score_cols):
-        return False, "cannot move into opponent score cell"
-
-    piece = board[fy][fx]
-    if piece is None or piece.owner != player:
-        return False, "invalid piece"
-
-    if board[ty][tx] is None:
-        board[ty][tx] = piece
-        board[fy][fx] = None
-        return True, "moved"
-
-    pushed_to = move.get("pushed_to")
-    if not pushed_to:
-        return False, "destination occupied; pushed_to required"
-
-    ptx, pty = int(pushed_to[0]), int(pushed_to[1])
-    dx, dy = tx - fx, ty - fy
-
-    if (ptx, pty) != (tx + dx, ty + dy):
-        return False, "invalid pushed_to"
-
-    if not in_bounds(ptx, pty, rows, cols):
-        return False, "pushed_to out of bounds"
-
-    if is_opponent_score_cell(ptx, pty, player, rows, cols, score_cols):
-        return False, "cannot push into opponent score"
-
-    if board[pty][ptx] is not None:
-        return False, "pushed_to not empty"
-
-    board[pty][ptx] = board[ty][tx]
-    board[ty][tx] = piece
-    board[fy][fx] = None
-    return True, "moved with push"
-def _apply_push_action(board, move, player, rows, cols, score_cols):
-    fr = move.get("from")
-    to = move.get("to")
-    pushed_to = move.get("pushed_to")
-
-    if not fr or not to or not pushed_to:
-        return False, "bad push format"
-
-    fx, fy = int(fr[0]), int(fr[1])
-    tx, ty = int(to[0]), int(to[1])
-    px, py = int(pushed_to[0]), int(pushed_to[1])
-
-    if (is_opponent_score_cell(tx, ty, player, rows, cols, score_cols) or
-            is_opponent_score_cell(px, py, player, rows, cols, score_cols)):
-        return False, "push would move into opponent score cell"
-
-    if not (in_bounds(fx, fy, rows, cols) and
-            in_bounds(tx, ty, rows, cols) and
-            in_bounds(px, py, rows, cols)):
-        return False, "out of bounds"
-
-    piece = board[fy][fx]
-    if piece is None or piece.owner != player:
-        return False, "invalid piece"
-
-    if board[ty][tx] is None:
-        return False, "'to' must be occupied"
-
-    if board[py][px] is not None:
-        return False, "pushed_to not empty"
-
-    board[py][px] = board[ty][tx]
-    board[ty][tx] = board[fy][fx]
-    board[fy][fx] = None
-    return True, "pushed"
-def _apply_flip_action(board, move, player, rows, cols, score_cols):
-    fr = move.get("from")
-    if not fr:
-        return False, "bad flip format"
-
-    fx, fy = int(fr[0]), int(fr[1])
-    piece = board[fy][fx]
-
-    if piece is None or piece.owner != player:
-        return False, "invalid piece"
-
-    if piece.side == "stone":
-        orientation = move.get("orientation")
-        if orientation not in ("horizontal", "vertical"):
-            return False, "stone->river needs orientation"
-
-        board[fy][fx].side = "river"
-        board[fy][fx].orientation = orientation
-        flow = get_river_flow_destinations(board, fx, fy, fx, fy, player, rows, cols, score_cols)
-
-        board[fy][fx].side = "stone"
-        board[fy][fx].orientation = None
-
-        for dx, dy in flow:
-            if is_opponent_score_cell(dx, dy, player, rows, cols, score_cols):
-                return False, "flip would allow flow into opponent score cell"
-
-        board[fy][fx].side = "river"
-        board[fy][fx].orientation = orientation
-        return True, "flipped to river"
-    else:
-        board[fy][fx].side = "stone"
-        board[fy][fx].orientation = None
-        return True, "flipped to stone"
-def _apply_rotate_action(board, move, player, rows, cols, score_cols):
-    fr = move.get("from")
-    if not fr:
-        return False, "bad rotate format"
-
-    fx, fy = int(fr[0]), int(fr[1])
-    piece = board[fy][fx]
-
-    if piece is None or piece.owner != player or piece.side != "river":
-        return False, "invalid rotate"
-
-    old_orientation = piece.orientation
-    piece.orientation = "horizontal" if piece.orientation == "vertical" else "vertical"
-
-    flow = get_river_flow_destinations(board, fx, fy, fx, fy, player, rows, cols, score_cols)
-
-    for dx, dy in flow:
-        if is_opponent_score_cell(dx, dy, player, rows, cols, score_cols):
-            piece.orientation = old_orientation
-            return False, "rotate would allow flow into opponent score cell"
-
-    return True, "rotated"
 
 
-class BaseAgent(ABC):
-    def __init__(self, player: str):
-        self.player = player
-        self.opponent = get_opponent(player)
-    @abstractmethod
-    def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
-        # to override
-        return None
-    def generate_all_moves(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int]) -> List[Dict[str, Any]]:
-        return generate_all_moves_basic(board, self.player, rows, cols, score_cols)
-    def evaluate_board(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int]) -> float:
-        # to override
-        return 0.0
-    def simulate_move(self, board: List[List[Any]], move: Dict[str, Any], rows: int, cols: int, score_cols: List[int]) -> Tuple[bool, Any]:
-        board_copy = copy.deepcopy(board)
-        success, message = agent_apply_move(board_copy, move, self.player, rows, cols, score_cols)
-        if success:
-            return True, board_copy
-        else:
-            return False, message
-
-def manhattan_distance_to_score(board, x: int, y: int, player: str, rows: int, cols: int, score_cols: List[int]) -> int:
-    target_row = bottom_score_row(rows) if player == "square" else top_score_row()
-    min_dist = float('inf')
-    for sc in score_cols:
-        if board[target_row][sc] is None:
-            dist = abs(x - sc) + abs(y - target_row)
-            min_dist = min(min_dist, dist)
-    return min_dist
-
-
-def generate_all_moves(board, player, rows, cols, score_cols):
-    moves = []
-
-    for y in range(rows):
-        for x in range(cols):
-            p = board[y][x]
-            if not p or p.owner != player:
-                continue
-
-            if is_own_score_cell(x, y, player, rows, cols, score_cols):
-                if getattr(p, "side", "stone") == "river":
-                    moves.append({"action": "flip", "from": [x, y], "orientation": None})
-                continue
-
-            valid_moves = compute_valid_moves(board, x, y, player, rows, cols, score_cols)
-            for move_coord in valid_moves['moves']:
-                moves.append({"action": "move", "from": [x, y], "to": list(move_coord)})
-
-            for push_data in valid_moves['pushes']:
-                target_coord, dest_coord = push_data
-                moves.append({
-                    "action": "push",
-                    "from": [x, y],
-                    "to": list(target_coord),
-                    "pushed_to": list(dest_coord)
-                })
-
-            if getattr(p, "side", "stone") == "stone":
-                moves.append({"action": "flip", "from": [x, y], "orientation": "horizontal"})
-                moves.append({"action": "flip", "from": [x, y], "orientation": "vertical"})
-            else:
-                moves.append({"action": "flip", "from": [x, y], "orientation": None})
-                new_orient = "vertical" if p.orientation == "horizontal" else "horizontal"
-                moves.append({"action": "rotate", "from": [x, y], "orientation": new_orient})
-
-    return moves
-
+# ==================== BOARD EVALUATION ====================
 
 def count_stones_in_scoring_area(board: List[List[Any]], player: str, rows: int, cols: int, score_cols: List[int]) -> int:
+    """Count how many stones a player has in their scoring area."""
     count = 0
+    
     if player == "circle":
-        score_row = top_score_row()
+        score_row = TOP_SCORE_ROW
     else:
-        score_row = bottom_score_row(rows)
+        score_row = BOTTOM_SCORE_ROW
+    
     for x in score_cols:
         if in_bounds(x, score_row, rows, cols):
             piece = board[score_row][x]
             if piece and piece.owner == player and piece.side == "stone":
                 count += 1
+    
     return count
 
-
-def _get_shortest_path_to_score(start_pos: Tuple[int, int], player: str, board: List[List[Any]], rows: int, cols: int, score_cols: List[int]) -> int:
-
-    q = deque([(start_pos, 0)])
-    visited = {start_pos}
-    score_row = bottom_score_row(rows) if player == "square" else top_score_row()
-    target_cells = set((sc, score_row) for sc in score_cols)
-    while q:
-        (x, y), dist = q.popleft()
-        if (x, y) in target_cells:
-            return dist
-        for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
-            nx, ny = x + dx, y + dy
-            if not in_bounds(nx, ny, rows, cols) or (nx, ny) in visited:
-                continue
-            target_cell = board[ny][nx]
-            if target_cell is None or (target_cell.side == "river" and target_cell.owner == player):
-                visited.add((nx, ny))
-                q.append(((nx, ny), dist + 1))
-            if target_cell and target_cell.side == "river":
-                flow_dests = get_river_flow_destinations(board, nx, ny, x, y, player, rows, cols, score_cols)
-                for dest_x, dest_y in flow_dests:
-                    if (dest_x, dest_y) not in visited:
-                        visited.add((dest_x, dest_y))
-                        q.append(((dest_x, dest_y), dist + 1))
-    return float('inf')
+totaleval =0.0
 
 
-def basic_evaluate_board(board: List[List[Any]], player: str, rows: int, cols: int, score_cols: List[int]) -> float:
-    opponent = get_opponent(player)
-    score = 0.0
-    weights = {
-        'stone_in_score': 100000000000,
-        'proximity': 500000000,
-        'very_close_bonus': 200000,
-        'close_bonus': 80000,
-        'blocking_piece': 15000,
-        'river_count': -0.2,
-        'river_reach': 0.15,
-        'stone_river_access': 3,
-        'ortho_link': 2.0,
-        'para_link': 0,
-        'centrality': 1.5,
-        'too_few_stones_penalty': -100000
-    }
-    player_stones = []
-    opponent_stones = []
-    player_rivers = []
-    opponent_rivers = []
-    for y in range(rows):
-        for x in range(cols):
-            piece = board[y][x]
-            if piece:
-                if piece.owner == player:
-                    if piece.side == 'stone':
-                        player_stones.append((x, y))
-                    else:
-                        player_rivers.append((x, y))
-                else:
-                    if piece.side == 'stone':
-                        opponent_stones.append((x, y))
-                    else:
-                        opponent_rivers.append((x, y))
 
-    player_score_count = sum(
-        1 for x, y in player_stones if is_opponent_score_cell(x, y, opponent, rows, cols, score_cols))
-    opponent_score_count = sum(
-        1 for x, y in opponent_stones if is_opponent_score_cell(x, y, player, rows, cols, score_cols))
-    score += player_score_count * weights['stone_in_score']
-    score -= opponent_score_count * weights['stone_in_score']
+def xyscore (board, x, y, player):
+    if board[y][x] is None: return 0
+    piece = board[y][x]
+    if TOP_SCORE_ROW ==y or BOTTOM_SCORE_ROW ==y:
+        if x in range(4,8):
+            return 5*W if piece.owner == player else -5*W
 
-    very_close_player = 0
-    close_player = 0
-    very_close_opponent = 0
-    close_opponent = 0
-
-    for x, y in player_stones:
-        if not is_opponent_score_cell(x, y, opponent, rows, cols, score_cols):
-            dist = manhattan_distance_to_score(board, x, y, player, rows, cols, score_cols)
-            if dist == 1:
-                very_close_player += 1
-            elif dist == 2:
-                close_player += 1
-
-    for x, y in opponent_stones:
-        if not is_opponent_score_cell(x, y, player, rows, cols, score_cols):
-            dist = manhattan_distance_to_score(board, x, y, opponent, rows, cols, score_cols)
-            if dist == 1:
-                very_close_opponent += 1
-            elif dist == 2:
-                close_opponent += 1
-
-    score += (very_close_player - very_close_opponent) * weights['very_close_bonus']
-    score += (close_player - close_opponent) * weights['close_bonus']
-
-    player_distances = sorted(
-        [_get_shortest_path_to_score(pos, player, board, rows, cols, score_cols) for pos in player_stones])[:4]
-    opponent_distances = sorted(
-        [_get_shortest_path_to_score(pos, opponent, board, rows, cols, score_cols) for pos in opponent_stones])[:4]
-    for d in player_distances:
-        if d != float('inf'):
-            score -= d * weights['proximity']
-    for d in opponent_distances:
-        if d != float('inf'):
-            score += d * weights['proximity']
-
-    player_score_row = top_score_row() if player == "circle" else bottom_score_row(rows)
-    for sc in score_cols:
-        for dx, dy in [(0, 1), (0, -1)]:
-            nx, ny = sc + dx, player_score_row + dy
-            if in_bounds(nx, ny, rows, cols) and board[ny][nx]:
-                p = board[ny][nx]
-                if p.owner == player and (p.side == 'stone' or (p.side == 'river' and p.orientation == "horizontal")):
-                    score += weights['blocking_piece']
-    scs = [score_cols[0]-1, score_cols[-1]+1]
-    for sc in scs:
-        if in_bounds(sc, player_score_row, rows, cols) and board[player_score_row][sc]:
-            p = board[player_score_row][sc]
-            if p.owner == player and (p.side == 'stone' or (p.side == 'river' and p.orientation == "vertical")):
-                score += weights['blocking_piece']
-    opponent_score_row = top_score_row() if opponent == "circle" else bottom_score_row(rows)
-    for sc in score_cols:
-        for dx, dy in [(0, 1), (0, -1)]:
-            nx, ny = sc + dx, opponent_score_row + dy
-            if in_bounds(nx, ny, rows, cols) and board[ny][nx]:
-                p = board[ny][nx]
-                if p.owner == opponent and (p.side == 'stone' or (p.side == 'river' and p.orientation == "horizontal")):
-                    score -= weights['blocking_piece']
-    scs = [score_cols[0]-1, score_cols[-1]+1]
-    for sc in scs:
-        if in_bounds(sc, opponent_score_row, rows, cols) and board[opponent_score_row][sc]:
-            p = board[opponent_score_row][sc]
-            if p.owner == opponent and (p.side == 'stone' or (p.side == 'river' and p.orientation == "vertical")):
-                score -= weights['blocking_piece']
-
-    score += (len(player_rivers) - len(opponent_rivers)) * weights['river_count']
-    river_reach_player = 0
-    river_reach_opponent = 0
-    stone_access_player = 0
-    stone_access_opponent = 0
-    player_active_stones = [(x, y) for x, y in player_stones if
-                            not is_opponent_score_cell(x, y, opponent, rows, cols, score_cols)]
-    opponent_active_stones = [(x, y) for x, y in opponent_stones if
-                              not is_opponent_score_cell(x, y, player, rows, cols, score_cols)]
-    for x, y in player_rivers:
-        reach = len(get_river_flow_destinations(board, x, y, x, y, player, rows, cols, score_cols))
-        river_reach_player += reach
-        for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
-            nx, ny = x + dx, y + dy
-            if in_bounds(nx, ny, rows, cols) and (nx, ny) in player_active_stones:
-                stone_access_player += reach
-    for x, y in opponent_rivers:
-        reach = len(get_river_flow_destinations(board, x, y, x, y, opponent, rows, cols, score_cols))
-        river_reach_opponent += reach
-        for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
-            nx, ny = x + dx, y + dy
-            if in_bounds(nx, ny, rows, cols) and (nx, ny) in opponent_active_stones:
-                stone_access_opponent += reach
-    score += (river_reach_player - river_reach_opponent) * weights['river_reach']
-    score += (stone_access_player - stone_access_opponent) * weights['stone_river_access']
-    ortho_links_player, para_links_player = 0, 0
-    for x, y in player_rivers:
-        adjacent_to_scored_stone = False
-        for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
-            nx, ny = x + dx, y + dy
-            if (in_bounds(nx, ny, rows, cols) and
-                    (nx, ny) in player_stones and
-                    is_opponent_score_cell(nx, ny, opponent, rows, cols, score_cols)):
-                adjacent_to_scored_stone = True
-                break
-        if adjacent_to_scored_stone:
-            continue
-        p = board[y][x]
-        flow_dx, flow_dy = (1, 0) if p.orientation == 'horizontal' else (0, 1)
-        for sign in [-1, 1]:
-            nx, ny = x + (flow_dx * sign), y + (flow_dy * sign)
-            if in_bounds(nx, ny, rows, cols) and (nx, ny) in player_rivers:
-                neighbor = board[ny][nx]
-                if neighbor.orientation == p.orientation:
-                    para_links_player += 1
-                else:
-                    ortho_links_player += 1
-    ortho_links_opp, para_links_opp = 0, 0
-    for x, y in opponent_rivers:
-        adjacent_to_scored_stone = False
-        for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0)]:
-            nx, ny = x + dx, y + dy
-            if (in_bounds(nx, ny, rows, cols) and
-                    (nx, ny) in opponent_stones and
-                    is_opponent_score_cell(nx, ny, player, rows, cols, score_cols)):
-                adjacent_to_scored_stone = True
-                break
-        if adjacent_to_scored_stone:
-            continue
-        p = board[y][x]
-        flow_dx, flow_dy = (1, 0) if p.orientation == 'horizontal' else (0, 1)
-        for sign in [-1, 1]:
-            nx, ny = x + (flow_dx * sign), y + (flow_dy * sign)
-            if in_bounds(nx, ny, rows, cols) and (nx, ny) in opponent_rivers:
-                neighbor = board[ny][nx]
-                if neighbor.orientation == p.orientation:
-                    para_links_opp += 1
-                else:
-                    ortho_links_opp += 1
-    score += (ortho_links_player - ortho_links_opp) * weights['ortho_link']
-    score += (para_links_player - para_links_opp) * weights['para_link']
-    center_x, center_y = cols / 2, rows / 2
-    player_centrality = sum(1 / (1 + abs(x - center_x) + abs(y - center_y)) for x, y in player_stones)
-    opponent_centrality = sum(1 / (1 + abs(x - center_x) + abs(y - center_y)) for x, y in opponent_stones)
-    score += (player_centrality - opponent_centrality) * weights['centrality']
-    min_stones = 6
-    if len(player_stones) < min_stones:
-        score += (len(player_stones) - min_stones) * weights['too_few_stones_penalty']
+    if player=='circle' :
+        if piece.owner == 'circle' and abs(TOP_SCORE_ROW -y) <= 1 and x in range(3,9):
+            return W
+        if piece.owner == 'square'and abs(BOTTOM_SCORE_ROW -y) <= 1 and x in range(3,9):
+            return -W
+    else:
+        if piece.owner == 'circle' and abs(TOP_SCORE_ROW -y) <= 1 and x in range(3,9):
+            return -W
+        if piece.owner == 'square' and abs(BOTTOM_SCORE_ROW -y) <= 1 and x in range(3,9):
+            return W
+    score = 0
+        
+    if piece:
+        temp = 0
+        if piece.owner == 'circle':
+            mand = abs(TOP_SCORE_ROW - y)
+            if x < 4:
+                mand += (4 - x)
+            elif x > 7:
+                mand += (x - 7)
+            if mand>=1: temp = max(0,10-mand)
+        else:
+            mand = abs(BOTTOM_SCORE_ROW - y)
+            if x < 4:
+                mand += (4 - x)
+            elif x > 7:
+                mand += (x - 7)
+            if mand>=1: temp = max(0,10-mand)
+        if piece.owner == player:
+            score += temp
+        else:
+            score -= temp
     return score
 
 
-def simulate_move(board: List[List[Any]], move: Dict[str, Any], player: str, rows: int, cols: int, score_cols: List[int]) -> Tuple[bool, Any]:
-    try:
-        from gameEngine import validate_and_apply_move
-        board_copy = copy.deepcopy(board)
-        success, message = validate_and_apply_move(board_copy, move, player, rows, cols, score_cols)
-        return success, board_copy if success else message
-    except ImportError:
-        return True, copy.deepcopy(board)
+def advanced_evaluate_board(board: List[List[Any]], player: str, rows: int, cols: int, score_cols: List[int], usebfs = False) -> float:
+    global totaleval
+    starttime = time.time()
+    score = 0.0
+    if usebfs:
+        score+=bfs_evaluate_board(board, player, rows, cols, score_cols)-bfs_evaluate_board(board, get_opponent(player), rows, cols, score_cols)
+    
+    opponent = get_opponent(player)
+    my_stones = count_stones_in_scoring_area(board, player, rows, cols, score_cols)
+    opp_stones = count_stones_in_scoring_area(board, opponent, rows, cols, score_cols)
+    if my_stones >= 4:
+        return float('inf')
+    if opp_stones >= 4:
+        return float('-inf')
+    diff = my_stones - opp_stones
+    score += 10*W * (my_stones - opp_stones)
+    if my_stones == 4: 
+        return float('inf')
+    if opp_stones == 4: 
+        return float('-inf')
+    for y in range(rows):
+        for x in range(cols):
+            score += xyscore(board, x, y, player)
+            
+    totaleval += time.time()-starttime
+    # print("eval time", time.time()-starttime, "total eval time", totaleval)
+    return score
 
+bfstime = 0.0
+def bfs_evaluate_board(board: List[List[Any]], player: str, rows: int, cols: int, score_cols: List[int]) -> float:
+    global bfstime
+    bfstime1 = time.time()
+    # adjacency = [[[] for _ in range(cols)] for _ in range(rows)]
+    score = 0.0
+    for y in range(rows):
+        for x in range(cols):
+            # time1 = time.time()
+            if board[y][x] is None: continue
+            if board[y][x].owner != player: continue
+            flow = calcflow(board, x, y, player, rows, cols, score_cols)
+            minimum_distance = float('inf')
+            if player == "circle":
+                minimum_distance = abs(y - TOP_SCORE_ROW) + min(abs(x - sc) for sc in score_cols)
+            else:
+                minimum_distance = abs(y - BOTTOM_SCORE_ROW) + min(abs(x - sc) for sc in score_cols)
+
+            for el in flow:
+                elx, ely = el
+                distance = 1+abs(ely - (TOP_SCORE_ROW if player == "circle" else BOTTOM_SCORE_ROW)) + min(abs(elx - sc) for sc in score_cols)
+                if distance < minimum_distance:
+                    minimum_distance = distance
+            c = minimum_distance
+            if c == 0:
+                score+=10*W
+            elif c == 1:
+                score+=2*W
+            elif c == 2:
+                score+=0.1*W
+            # else:
+            #     score += max(0, 10 - c)
+                # adjacency[el[1]][el[0]].append((x, y))
+            # print("calcflow time", time.time()-time1)
+            # piece = board[y][x]
+            # if piece and piece.owner == player:
+            #     flow = get_river_flow_destinations(board, x, y, x, y, player, rows, cols, score_cols)
+    # print("graph making time", time.time()-bfstime1)
+    # queue = deque()
+    # distances = [[float('inf')] * cols for _ in range(rows)]
+    # for sc in score_cols:
+    #     if player == "circle":
+    #         sr = TOP_SCORE_ROW
+    #     else:
+    #         sr = BOTTOM_SCORE_ROW
+    #     queue.append((sc, sr, 0))  # (x, y, distance)
+    #     distances[sr][sc] = 0
+
+
+    # visited = [[0 for _ in range(cols)] for _ in range(rows)]
+    
+    # while queue:
+    #     x, y, dist = queue.popleft()
+    #     if dist > 5: continue
+    #     if visited[y][x]: continue
+    #     visited[y][x] = 1
+    #     for nx, ny in adjacency[y][x]:
+    #         if not visited[ny][nx]:
+    #             distances[ny][nx] = dist + 1
+    #             queue.append((nx, ny, dist + 1))
+    # score = 0.0
+    # for y in range(rows):
+    #     for x in range(cols):
+    #         c = distances[y][x]
+    #         piece = board[y][x]
+    #         if piece and piece.owner == player:
+    #             if c == 0:
+    #                 score+=10*W
+    #             elif c == 1:
+    #                 score+=5*W
+    #             elif c == 2:
+    #                 score+=W
+    #             else:
+    #                 score += max(0, 10 - c)
+    bfstime += time.time()-bfstime1
+    # print("bfs time", time.time()-bfstime1)
+    # print("total bfs time", bfstime)
+    return score        
+    
+# def simulate_move(board: List[List[Any]], move: Dict[str, Any], player: str, rows: int, cols: int, score_cols: List[int]) -> Tuple[bool, Any]:
+#     """
+#     Simulate a move on a copy of the board.
+    
+#     Args:
+#         board: Current board state
+#         move: Move to simulate
+#         player: Player making the move
+#         rows, cols: Board dimensions
+#         score_cols: Scoring column indices
+    
+#     Returns:
+#         (success: bool, new_board_state or error_message)
+#     """
+#     # Import the game engine's move validation function
+#     try:
+#         from gameEngine import validate_and_apply_move
+#         board_copy = copy.deepcopy(board)
+#         success, message = validate_and_apply_move(board_copy, move, player, rows, cols, score_cols)
+#         return success, board_copy if success else message
+#     except ImportError:
+#         # Fallback to basic simulation if game engine not available
+#         return True, copy.deepcopy(board)
+
+# ==================== BASE AGENT CLASS ====================
+
+class BaseAgent(ABC):
+    """
+    Abstract base class for all agents.
+    """
+    
+    def __init__(self, player: str):
+        """Initialize agent with player identifier."""
+        self.player = player
+        self.opponent = get_opponent(player)
+    
+    @abstractmethod
+    def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
+        """
+        Choose the best move for the current board state.
+        
+        Args:
+            board: 2D list representing the game board
+            rows, cols: Board dimensions
+            score_cols: List of column indices for scoring areas
+        
+        Returns:
+            Dictionary representing the chosen move, or None if no moves available
+        """
+        pass
+
+# ==================== STUDENT AGENT IMPLEMENTATION ====================
 
 class StudentAgent(BaseAgent):
+    """
+    Student Agent Implementation
+    
+    TODO: Implement your AI agent for the River and Stones game.
+    The goal is to get 4 of your stones into the opponent's scoring area.
+    
+    You have access to these utility functions:
+    - generate_all_moves(): Get all legal moves for current player
+    - basic_evaluate_board(): Basic position evaluation 
+    - simulate_move(): Test moves on board copy
+    - count_stones_in_scoring_area(): Count stones in scoring positions
+    """
+    
     def __init__(self, player: str):
         super().__init__(player)
-        self.move_history = []
-        self.history_size = 5
+        # TODO: Add any initialization you need
+        self.nomoves = 0
+        # self.alreadycalculated = {}
+        self.zobrist_table = {}
+        self.transposition = {}
+        self.nettime =0
+        for y in range(13):
+            for x in range(12):
+                for side in ("stone", "river"):
+                    for owner in ("circle", "square"):
+                        for orientation in ("horizontal", "vertical", None):
+                            self.zobrist_table[(x, y, side, owner, orientation)] = random.getrandbits(64)
 
-    def _update_move_history(self, move):
-        self.move_history.append(move)
-        if len(self.move_history) > self.history_size:
-            self.move_history.pop(0)
-
-    def _is_repetitive_move(self, move):
-        if not self.move_history:
-            return False
-        action = move.get('action')
-        from_pos = move.get('from')
-        if not from_pos:
-            return False
-        if action in ['flip', 'rotate']:
-            recent_count = 0
-            for hist_move in reversed(self.move_history):
-                hist_action = hist_move.get('action')
-                hist_from = hist_move.get('from')
-                if hist_from == from_pos and (
-                        (action == 'flip' and hist_action == 'flip') or
-                        (action == 'rotate' and hist_action == 'rotate')
-                ):
-                    recent_count += 1
-                    if recent_count >= 2:
-                        return True
-        if action == 'move':
-            to_pos = move.get('to')
-            if len(self.move_history) >= 2:
-                prev_move = self.move_history[-1]
-                if prev_move.get('action') == 'move':
-                    prev_from = prev_move.get('from')
-                    prev_to = prev_move.get('to')
-                    if from_pos == prev_to and to_pos == prev_from:
-                        return True
-                    if len(self.move_history) >= 4:
-                        for i in range(len(self.move_history) - 2):
-                            old_move = self.move_history[i]
-                            if (old_move.get('action') == 'move' and
-                                    old_move.get('from') == from_pos and
-                                    old_move.get('to') == to_pos):
-                                return True
-        if action == 'push':
-            to_pos = move.get('to')
-            pushed_to = move.get('pushed_to')
-            if to_pos and pushed_to and len(self.move_history) >= 2:
-                for hist_move in self.move_history[-2:]:
-                    if hist_move.get('action') == 'push':
-                        hist_from = hist_move.get('from')
-                        hist_to = hist_move.get('to')
-                        hist_pushed_to = hist_move.get('pushed_to')
-                        if (hist_pushed_to == from_pos and hist_to == to_pos) or \
-                                (hist_from == pushed_to and hist_to == from_pos):
-                            return True
-                if len(self.move_history) >= 4:
-                    for i in range(len(self.move_history) - 3):
-                        old_move = self.move_history[i]
-                        if (old_move.get('action') == 'push' and
-                                old_move.get('from') == from_pos and
-                                old_move.get('to') == to_pos):
-                            return True
-        return False
-
-    def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
-        player_stones = []
-        player_rivers = []
+    def zobrist_hash(self, board, rows, cols):
+        h = 0
         for y in range(rows):
             for x in range(cols):
                 piece = board[y][x]
-                if piece and piece.owner == self.player:
-                    if piece.side == 'stone':
-                        player_stones.append((x, y))
-                    else:
-                        player_rivers.append((x, y))
-        for river in player_rivers:
-            # if river in scoring area, turn it to stone
-            if is_own_score_cell(river[0], river[1], self.player, rows, cols, score_cols):
-                move = {"action": "flip", "from": [river[0], river[1]]}
-                success, new_board = simulate_move(board, move, self.player, rows, cols, score_cols)
+                if piece:
+                    h ^= self.zobrist_table[(x, y, piece.side, piece.owner, piece.orientation)]
+        return h
+    def minimax(self, board, rows, cols, score_cols, ismax, alpha=float('-inf'), beta=float('inf'), depth=4, timet = 60, mintime = 0.0003, choosebfs = False):
+        # from gameEngine import validate_and_apply_move
+        starttime = time.time()
+        chooserand = False
+        maxeval = float('-inf')
+        mineval = float('inf')
+        bestmove = None
+        dontchoose = None
+        zobrist = self.zobrist_hash(board, rows, cols)
+        key = (zobrist, ismax, depth)
+        if key in self.transposition:
+            if self.nomoves<400 :
+                if random.uniform(0, 1) > 0.1: return self.transposition[key]
+                elif self.transposition[key][1] > 0 : 
+                    dontchoose = self.transposition[key][0]
+                    chooserand = True
+        currplayer = self.player if ismax else self.opponent
+        if depth == 0:
+            x = advanced_evaluate_board(board, self.player, rows, cols, score_cols)
+            self.transposition[key] = (None, x)
+            return None, x
+        moves = generate_all_moves(board, currplayer, rows, cols, score_cols)
+        # if depth == 2: print("depth 2 moves", moves)
+        # if depth == 4:
+        #     print("depth 4 moves", moves)
+        if choosebfs:
+            maxeval = float('-inf')
+            for m in moves:
+                tempscore1 = advanced_evaluate_board(board, self.player, rows, cols, score_cols, True)
+                if tempscore1 > maxeval:
+                    maxeval = tempscore1
+                    bestmove = m
+            return bestmove, maxeval
+        if depth !=1:
+            evals = []
+
+            for m in moves:
+                pusher = m.get("pushed_to", None)
+                currdirection = None
+                fromer = m.get("from")
+                fx, fy = int(fromer[0]), int(fromer[1])
+                if pusher or m.get("action") == "flip":
+                    if board[fy][fx].side != "stone":
+                        currdirection = board[fy][fx].orientation
+                success, tempscore = validate_and_apply_move(board, m, currplayer, rows, cols, score_cols, self.player)
+                # tempscore = advanced_evaluate_board(board, self.player, rows, cols, score_cols, True)
                 if success:
-                    self._update_move_history(move)
-                    return move
-        moves = generate_all_moves(board, self.player, rows, cols, score_cols)
-        if not moves:
-            return None
-        current_stones_in_score = count_stones_in_scoring_area(board, self.player, rows, cols, score_cols)
-        for move in moves:
-            success, new_board = simulate_move(board, move, self.player, rows, cols, score_cols)
-            if not success:
-                continue
-            stones_in_score = count_stones_in_scoring_area(new_board, self.player, rows, cols, score_cols)
-            if stones_in_score > current_stones_in_score:
-                return move
-        stone_distances = []
-        for y in range(rows):
-            for x in range(cols):
-                piece = board[y][x]
-                if piece and piece.owner == self.player and piece.side == 'stone':
-                    dist = _get_shortest_path_to_score((x, y), self.player, board, rows, cols, score_cols)
-                    if dist != float('inf'):
-                        stone_distances.append(((x, y), dist))
-        stone_distances.sort(key=lambda x: x[1])
-        if stone_distances and stone_distances[0][1] <= 8:
-            closest_stone = stone_distances[0][0]
-            prioritized_moves = []
-            for move in moves:
-                if move.get('action') in ['move', 'push'] and move.get('from') == list(closest_stone):
-                    success, new_board = simulate_move(board, move, self.player, rows, cols, score_cols)
-                    if success:
-                        to_pos = move.get('to')
-                        if to_pos:
-                            new_dist = _get_shortest_path_to_score((int(to_pos[0]), int(to_pos[1])),
-                                                                   self.player, new_board, rows, cols, score_cols)
-                            if new_dist < stone_distances[0][1]:
-                                prioritized_moves.append((move, new_dist))
-            if prioritized_moves:
-                prioritized_moves.sort(key=lambda x: x[1])
-                return prioritized_moves[0][0]
-        proximity_moves = []
-        for move in moves:
-            if move.get('action') in ['move']:
-                to_pos = move.get('to')
-                if to_pos:
-                    dist = _get_shortest_path_to_score((int(to_pos[0]), int(to_pos[1])),
-                                                       self.player, board, rows, cols, score_cols)
-                    if dist <= 5:
-                        proximity_moves.append((move, dist))
-
-        if proximity_moves:
-            proximity_moves.sort(key=lambda x: x[1])
-            best_prox_moves = [m for m, d in proximity_moves if d == proximity_moves[0][1]]
-            if len(best_prox_moves) == 1:
-                return best_prox_moves[0]
-
-        filtered_moves = moves
-        min_stones = 6
-        max_rivers = 4
-        if len(player_rivers) >= max_rivers or len(player_stones) <= min_stones:
-            filtered_moves = [move for move in moves if not (
-                    move.get('action') == 'flip' and
-                    move.get('orientation') in ['horizontal', 'vertical']
-            )]
-            if not filtered_moves:
-                filtered_moves = moves
-        non_repetitive_moves = []
-        if self.move_history:
-            for move in filtered_moves:
-                is_repetitive = self._is_repetitive_move(move)
-                if not is_repetitive:
-                    non_repetitive_moves.append(move)
-            if len(non_repetitive_moves) > 1:
-                filtered_moves = non_repetitive_moves
-        best_score = float('-inf')
-        if current_player_time < 5.0:
-            if non_repetitive_moves and len(non_repetitive_moves) > 0:
-                selected_move = random.choice(non_repetitive_moves)
+                    # temp1 = advanced_evaluate_board(board, currplayer, rows, cols, score_cols)
+                    evals.append((tempscore, m))
+                    agent_undo_move(board, m, currdirection)
+            if ismax:
+                evals = sorted(evals, key=lambda x: x[0], reverse=True)
+                moves = [x[1] for x in evals]
             else:
-                selected_move = random.choice(filtered_moves)
-            self._update_move_history(selected_move)
-            return selected_move
-        max_depth = 1
-        if current_player_time < 20.0:
-            max_depth = 1
-        elif current_player_time > 60.0:
-            max_depth = 2
-        max_same_score_moves = 5
-        best_moves = []
-        for move in filtered_moves:
-            success, new_board = simulate_move(board, move, self.player, rows, cols, score_cols)
+                evals = sorted(evals, key=lambda x: x[0])
+                moves = [x[1] for x in evals]
+        # if depth == 4:
+        #     print("sorted depth 4 moves", moves)
+        l = len(moves)
+        for m in moves:
+            if m == dontchoose and chooserand:
+                continue
+            # if depth == 4: print("trying move", m)
+            # original_board = copy.deepcopy(board)
+            pusher = m.get("pushed_to", None)
+            currdirection = None
+            fromer = m.get("from")
+            fx, fy = int(fromer[0]), int(fromer[1])
+            if pusher or m.get("action") == "flip":
+                if board[fy][fx].side != "stone":
+                    currdirection = board[fy][fx].orientation
+            success, message = validate_and_apply_move(board, m, currplayer, rows, cols, score_cols, self.player)
+            counted = count_stones_in_scoring_area(board, currplayer, rows, cols, score_cols)
+            if counted == 4:
+                agent_undo_move(board, m, currdirection)
+                if ismax:
+                    self.transposition[key] = (m, float('inf'))
+                    return m, float('inf')
+                else:
+                    self.transposition[key] = (m, float('-inf'))
+                    return m, float('-inf')
+            # print("move success", success, message)
             if not success:
                 continue
-            score = self.minimax(new_board, max_depth - 1, False, rows, cols, score_cols,
-                                 float('-inf'), float('inf'))
-            if score > best_score:
-                best_score = score
-                best_moves = [move]
-            elif score == best_score:
-                if len(best_moves) < max_same_score_moves:
-                    best_moves.append(move)
-                elif random.random() < 0.2:
-                    replace_idx = random.randrange(len(best_moves))
-                    best_moves[replace_idx] = move
-        if best_moves:
-            selected_move = random.choice(best_moves)
-            self._update_move_history(selected_move)
-        else:
-            selected_move = random.choice(filtered_moves) if filtered_moves else None
-            if selected_move:
-                self._update_move_history(selected_move)
-        return selected_move
+            _, temp = self.minimax(board, rows, cols, score_cols, not ismax, alpha, beta, depth-1, timet) 
+          
+            # if depth>1: print("depth", depth, "move", m, "got eval", temp, "best max" if ismax else "best min", maxeval if ismax else mineval, "time taken", time.time()-starttime, "time left", timet-(time.time()-starttime))
+            # if depth == 4:
+            #     print(m)
+            #     print("for this m got value ", temp, "\n")
+            agent_undo_move(board, m, currdirection)
+            # for x in range(rows):
+            #     for y in range(cols):
+            #         if board[x][y] != original_board[x][y]:
+            #             if board[x][y] is None or original_board[x][y] is None:
+            #                 print("mismatch at", x, y)
+            #                 print("original:", original_board[x][y])
+            #                 print("current:", board[x][y])
+            #                 print("move was", m)
+            #                 continue
+            #             if board[x][y].to_dict() != original_board[x][y].to_dict():
+            #                 if board[x][y].side == "stone" and original_board[x][y].side == "stone":
+            #                     continue
+            #                 print("mismatch at", x, y)
+            #                 print("original:", original_board[x][y].to_dict())
+            #                 print("current:", board[x][y].to_dict())
+            #                 print("move was", m)
+            # board = original_board
+            if ismax and temp > maxeval:
+                maxeval = temp
+                bestmove = m
+                if depth == 3: print("new best move at depth 4", bestmove, "with eval", maxeval)
+            # elif chooserand and ismax and maxeval-0.0001*maxeval<=temp <= maxeval and random.uniform(0,1) > 0.5:
+            #     bestmove = m
 
-    def minimax(self, board: List[List[Any]], depth: int, is_maximizing: bool, rows: int, cols: int,
-                score_cols: List[int], alpha=float('-inf'), beta=float('inf')) -> float:
-        player_stones_in_score = count_stones_in_scoring_area(board, self.player, rows, cols, score_cols)
-        opponent_stones_in_score = count_stones_in_scoring_area(board, self.opponent, rows, cols, score_cols)
-        if player_stones_in_score >= 4:
-            return float('inf')
-        if opponent_stones_in_score >= 4:
-            return float('-inf')
-        if depth <= 0:
-            eval_score = basic_evaluate_board(board, self.player, rows, cols, score_cols)
-            return eval_score
-        player = self.player if is_maximizing else self.opponent
-        moves = generate_all_moves(board, player, rows, cols, score_cols)
-        if not moves:
-            return basic_evaluate_board(board, self.player, rows, cols, score_cols)
-        if is_maximizing:
-            best_score = float('-inf')
-            for move in moves:
-                success, new_board = simulate_move(board, move, player, rows, cols, score_cols)
-                if not success:
-                    continue
-                score = self.minimax(new_board, depth - 1, False, rows, cols, score_cols, alpha, beta)
-                best_score = max(best_score, score)
-                alpha = max(alpha, best_score)
-                if beta <= alpha:
-                    break
-            return best_score
+            elif not ismax and temp < mineval:
+                mineval = temp
+                bestmove = m 
+            # elif chooserand and not ismax and temp ==mineval and random.uniform(0,1) > 0.5:
+            #     bestmove = m
+            
+            alpha = max(alpha, maxeval)
+            beta = min(beta, mineval)
+            if beta <= alpha or time.time()-starttime > timet:
+                # if depth == 4:
+                #     print("pruning")
+                #     print(alpha, beta)
+                if beta == float('inf'): continue
+                break
+            
+        # print(bestmove) 
+        if maxeval <0 and ismax:
+            if chooserand:
+                bestmove = dontchoose
+                maxeval = self.transposition[key][1]
+        self.transposition[key] = (bestmove, maxeval if ismax else mineval)
+        return bestmove, maxeval if ismax else mineval
+            
+    
+    def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
+        """
+        Choose the best move for the current board state.
+        
+        Args:
+            board: 2D list representing the game board
+            rows, cols: Board dimensions  
+            score_cols: Column indices for scoring areas
+            
+        Returns:
+            Dictionary representing your chosen move
+        """
+        if self.nomoves == 0:
+            self.nettime = current_player_time
+        starttime = time.time()
+        print("Choosing move for", self.player, "move number", self.nomoves)
+        # for row in board:
+        #     print([p.to_dict() if p else None for p in row])
+        # print("Current player time:", current_player_time, "Opponent time:", opponent_time)
+        # TODO: Replace random selection with your AI algorithm
+        depth = 4
+        if self.nomoves < 10:
+            depth = 4
+        elif self.nettime < 50:
+            depth = 4
+        else :
+            depth = 3
+        # elif self.nettime < 50:
+        #     depth = 2
+        # else:
+        #     depth = 1
+        bestmove = self.minimax(board, rows, cols, score_cols, True, depth = depth, timet = self.nettime / 4)[0]
+        # self.alreadycalculated[board] = bestmove
+        print(bestmove)
+        # for row in board:
+        #     print([p.to_dict() if p else None for p in row])
+        self.nomoves += 1
+        self.nettime += time.time()-starttime
+        print("Time taken for this move:", time.time()-starttime, "Total net time:", self.nettime)
+        return bestmove
+
+# ==================== TESTING HELPERS ====================
+
+def test_student_agent():
+    """
+    Basic test to verify the student agent can be created and make moves.
+    """
+    print("Testing StudentAgent...")
+    
+    try:
+        from gameEngine import default_start_board, DEFAULT_ROWS, DEFAULT_COLS
+        
+        rows, cols = DEFAULT_ROWS, DEFAULT_COLS
+        score_cols = score_cols_for(cols)
+        board = default_start_board(rows, cols)
+        
+        agent = StudentAgent("circle")
+        move = agent.choose(board, rows, cols, score_cols,1.0,1.0)
+        
+        if move:
+            print("✓ Agent successfully generated a move")
         else:
-            best_score = float('inf')
-            for move in moves:
-                success, new_board = simulate_move(board, move, player, rows, cols, score_cols)
-                if not success:
-                    continue
-                score = self.minimax(new_board, depth - 1, True, rows, cols, score_cols, alpha, beta)
-                best_score = min(best_score, score)
-                beta = min(beta, best_score)
-                if beta <= alpha:
-                    break
-            return best_score
+            print("✗ Agent returned no move")
+    
+    except ImportError:
+        agent = StudentAgent("circle")
+        print("✓ StudentAgent created successfully")
+
+if __name__ == "__main__":
+    # Run basic test when file is executed directly
+    test_student_agent()

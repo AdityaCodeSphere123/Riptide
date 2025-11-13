@@ -16,7 +16,7 @@ DEFAULT_COLS = 12
 CELL = 48
 MARGIN = 60
 FPS = 30
-TIME_PER_PLAYER = 1 * 60  # Default 1 minute per player
+TIME_PER_PLAYER = 2 * 60  # Default 1 minute per player
 WIN_COUNT = 4
 
 # Colors - Light yellow background color scheme

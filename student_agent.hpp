@@ -9,7 +9,6 @@
 #include <cstdint> 
 #include <random>  
 #include <unordered_map> 
-#include <chrono> // <-- Added for logging
 
 // --- Type Definitions ---
 struct Piece {
@@ -116,14 +115,6 @@ public:
     std::vector<std::vector<double>> gradient_square; // <-- NEW
 
     std::unordered_map<uint64_t, TranspositionTble> transposition_table;
-
-    // --- NEW: Logging members from friend's code ---
-    uint64_t nodes_visited;
-    uint64_t internal_nodes_visited;
-    uint64_t beta_cutoffs;
-    uint64_t alpha_updates;
-    std::chrono::duration<double, std::milli> time_in_evaluate_ms;
-    std::chrono::duration<double, std::milli> time_in_movegen_ms;
 
     // --- Core AI Functions (Declarations only) ---
     std::pair<Played, double> play_moves(
