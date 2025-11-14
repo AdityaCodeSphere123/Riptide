@@ -1463,7 +1463,7 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
 
     // Dynamic weights based on board size
     double attack_weight = 10.0;
-    double river_weight = 1.0;
+    double river_weight = 2.0;
 
     if (rows >= 17) { // Large board
         attack_weight = 5.0; // Proximity is less important
@@ -1538,16 +1538,21 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
         ((double)my_hist[3] - (double)opp_hist[3]) * BUCKET3_WEIGHT +
         ((double)my_hist[4] - (double)opp_hist[4]) * BUCKET4_WEIGHT;
     // --- End of new logic ---
+    // return static_cast<int>(
+    //     attack_weight * attack_manager->eval_front_piece(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
+    //         // stage_term
+    //             + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
+    //             + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
+    //             + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
+    //             + defense_manager->evaluate_river_network_scoring_threat(board, player, rows, cols, score_cols)
+    //             // + feeder_term      <- NEEDS TUNING
+    //             // + beam_term        <- NEEDS TUNING very good blocking features set weights optimally
+    //         );
     return static_cast<int>(
-        attack_weight * attack_manager->eval_front_piece(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
-            // stage_term
-                + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
-                + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
-                + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
-                + defense_manager->evaluate_river_network_scoring_threat(board, player, rows, cols, score_cols)
-                // + feeder_term      <- NEEDS TUNING
-                // + beam_term        <- NEEDS TUNING very good blocking features set weights optimally
-            );
+            attack_weight * attack_manager->eval_front_piece(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
+                   + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
+                   + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
+                );
     };
 }
 
