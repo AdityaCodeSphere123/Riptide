@@ -30,7 +30,6 @@ bool is_opponent_scoring_cell(
     int check_x, 
     int check_y,  
     int board_height, 
-    int board_width, 
     const std::vector<int>& scoring_column_indices
 ) {
     const int opponent_row_y = (perspective_player == OWNER::SQUARE) ? 
@@ -171,7 +170,7 @@ static Move find_one_move_score(
                 int nx = x + dir.first;
                 int ny = y + dir.second;
                 
-                if (within_board_limits(nx, ny, rows, cols) && 
+                if (board_size(nx, ny, rows, cols) && 
                     board[ny][nx].isEmpty() && 
                     is_player_scoring_slot(nx, ny, my_side, rows, cols, score_cols)) {
                     return Move{"move", {x, y}, {nx, ny}, {}, ""};
@@ -211,7 +210,7 @@ static Move find_one_move_score(
                 int rx = x + dir.first;
                 int ry = y + dir.second;
                 
-                if (within_board_limits(rx, ry, rows, cols)) {
+                if (board_size(rx, ry, rows, cols)) {
                     const auto& river_cell = board[ry][rx];
                     
                     if (!river_cell.isEmpty() && river_cell.side == FACE::RIVER) {
@@ -295,7 +294,7 @@ static Move optimize_zone_layout(
             const int check_col = target_col + deltas[dir_idx].first;
             const int check_row = target_row + deltas[dir_idx].second;
             
-            if (within_board_limits(check_col, check_row, h, w) && 
+            if (board_size(check_col, check_row, h, w) && 
                 !is_player_scoring_slot(check_col, check_row, owner, h, w, zone_cols)) {
                 const auto& cell = grid[check_row][check_col];
                 if (!cell.isEmpty() && cell.player == owner && cell.side == FACE::STONE) {
@@ -401,7 +400,7 @@ static bool adversary_direct_score_check(
         int next_c = c + delta.first;
         int next_r = r + delta.second;
         
-        if (within_board_limits(next_c, next_r, h, w) && 
+        if (board_size(next_c, next_r, h, w) && 
             grid[next_r][next_c].isEmpty() && 
             is_player_scoring_slot(next_c, next_r, adversary, h, w, target_cols)) {
             return true;
@@ -429,7 +428,7 @@ static bool adversary_river_score_check(
         int river_c = c + delta.first;
         int river_r = r + delta.second;
         
-        if (within_board_limits(river_c, river_r, h, w)) {
+        if (board_size(river_c, river_r, h, w)) {
             const auto& river_tile = grid[river_r][river_c];
             
             if (!river_tile.isEmpty() && river_tile.side == FACE::RIVER) {
@@ -475,10 +474,10 @@ static bool adversary_river_score_check(
                                 int next_c = current_c + flow_delta.first;
                                 int next_r = current_r + flow_delta.second;
                                 
-                                if (within_board_limits(next_c, next_r, h, w)) {
+                                if (board_size(next_c, next_r, h, w)) {
                                     // Avoid exploring into our own target zone (would be obstructed)
                                     OWNER our_side = opponent(adversary);
-                                    if (!is_opponent_scoring_cell(our_side, next_c, next_r, h, w, target_cols)) {
+                                    if (!is_opponent_scoring_cell(our_side, next_c, next_r, h, target_cols)) {
                                         const auto& adjacent_tile = grid[next_r][next_c];
                                         if (!adjacent_tile.isEmpty() && 
                                             adjacent_tile.side == FACE::RIVER && 
@@ -562,6 +561,136 @@ static bool locate_single_move_danger(
 }
 
 // Construct a defensive move to neutralize the identified danger
+// Helper: Try to displace danger stone using our stones
+static Move try_stone_push_displacement(
+    const CellMap& grid,
+    int danger_c, int danger_r,
+    OWNER our_side, OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols
+) {
+    static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    
+    std::cerr << "  [BLOCK] Attempting to displace danger stone...\n";
+    
+    int offset_idx = 0;
+    while (offset_idx < 4) {
+        const auto& delta = offsets[offset_idx];
+        int origin_c = danger_c - delta.first;
+        int origin_r = danger_r - delta.second;
+        int dest_c = danger_c + delta.first;
+        int dest_r = danger_r + delta.second;
+        
+        if (board_size(origin_c, origin_r, h, w) && 
+            board_size(dest_c, dest_r, h, w)) {
+            
+            const auto& origin_tile = grid[origin_r][origin_c];
+            const auto& dest_tile = grid[dest_r][dest_c];
+            
+            // Can displacement occur using our stone?
+            if (!origin_tile.isEmpty() && 
+                origin_tile.side == FACE::STONE && 
+                origin_tile.player == our_side &&
+                dest_tile.isEmpty() &&
+                !is_player_scoring_slot(dest_c, dest_r, adversary, h, w, target_cols)) {
+                std::cerr << "  [BLOCK] ✓ Located stone displacement: [" << origin_c << "," << origin_r 
+                          << "] -> [" << danger_c << "," << danger_r << "] -> [" << dest_c << "," << dest_r << "]\n";
+                return Move{"push", {origin_c, origin_r}, {danger_c, danger_r}, {dest_c, dest_r}, ""};
+            }
+        }
+        ++offset_idx;
+    }
+    
+    return Move{};
+}
+
+// Helper: Try to displace danger stone using our rivers
+static Move try_river_push_displacement(
+    const CellMap& grid,
+    int danger_c, int danger_r,
+    OWNER our_side, OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols
+) {
+    static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    
+    std::cerr << "  [BLOCK] Attempting to displace danger with our river pathways...\n";
+    
+    int offset_idx = 0;
+    while (offset_idx < 4) {
+        const auto& delta = offsets[offset_idx];
+        int river_c = danger_c - delta.first;
+        int river_r = danger_r - delta.second;
+        
+        if (board_size(river_c, river_r, h, w)) {
+            const auto& river_tile = grid[river_r][river_c];
+            
+            if (!river_tile.isEmpty() && 
+                river_tile.side == FACE::RIVER && 
+                river_tile.player == our_side) {
+                
+                std::cerr << "  [BLOCK] Located our river at [" << river_c << "," << river_r << "], analyzing displacement destinations...\n";
+                
+                // Identify where danger stone can be displaced via river
+                auto displacement_targets = MoveGenerator::explore_river_network(
+                    grid, river_c, river_r, danger_c, danger_r, adversary, h, w, target_cols, true
+                );
+                
+                std::cerr << "  [BLOCK] Located " << displacement_targets.size() << " displacement targets\n";
+                
+                int target_idx = 0;
+                while (target_idx < static_cast<int>(displacement_targets.size())) {
+                    int target_c = displacement_targets[target_idx][0];
+                    int target_r = displacement_targets[target_idx][1];
+                    
+                    std::cerr << "  [BLOCK] Evaluating target [" << target_c << "," << target_r << "]\n";
+                    
+                    // Displace to any location excluding adversary's target zone
+                    if (!is_player_scoring_slot(target_c, target_r, adversary, h, w, target_cols)) {
+                        std::cerr << "  [BLOCK] ✓ Located river displacement: [" << river_c << "," << river_r 
+                                  << "] -> [" << danger_c << "," << danger_r << "] -> [" << target_c << "," << target_r << "]\n";
+                        return Move{"push", {river_c, river_r}, {danger_c, danger_r}, {target_c, target_r}, ""};
+                    } else {
+                        std::cerr << "  [BLOCK] Target is adversary's scoring zone, bypassing\n";
+                    }
+                    ++target_idx;
+                }
+            }
+        }
+        ++offset_idx;
+    }
+    
+    return Move{};
+}
+
+// Helper: Try to rotate our rivers in the pathway to disrupt
+static Move try_river_rotation_disruption(
+    const CellMap& grid,
+    const Defend& defense,
+    OWNER our_side,
+    int h, int w
+) {
+    int segment_idx = 0;
+    while (segment_idx < static_cast<int>(defense.river_route_nodes.size())) {
+        int river_c = defense.river_route_nodes[segment_idx].first;
+        int river_r = defense.river_route_nodes[segment_idx].second;
+        
+        if (board_size(river_c, river_r, h, w)) {
+            const auto& river_tile = grid[river_r][river_c];
+            
+            if (!river_tile.isEmpty() && 
+                river_tile.side == FACE::RIVER && 
+                river_tile.player == our_side) {
+                // Rotate this river to disrupt the pathway
+                return Move{"rotate", {river_c, river_r}, {river_c, river_r}, {}, ""};
+            }
+        }
+        ++segment_idx;
+    }
+    
+    return Move{};
+}
+
 static Move construct_blocking_action(
     const CellMap& grid,
     const Defend& defense,
@@ -577,106 +706,25 @@ static Move construct_blocking_action(
     
     // If danger piece is not already in adversary's target zone, attempt to displace it
     if (!is_player_scoring_slot(danger_c, danger_r, adversary, h, w, target_cols)) {
-        static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
-        
-        std::cerr << "  [BLOCK] Attempting to displace danger stone...\n";
-        
-        int offset_idx = 0;
-        while (offset_idx < 4) {
-            const auto& delta = offsets[offset_idx];
-            int origin_c = danger_c - delta.first;
-            int origin_r = danger_r - delta.second;
-            int dest_c = danger_c + delta.first;
-            int dest_r = danger_r + delta.second;
-            
-            if (within_board_limits(origin_c, origin_r, h, w) && 
-                within_board_limits(dest_c, dest_r, h, w)) {
-                
-                const auto& origin_tile = grid[origin_r][origin_c];
-                const auto& dest_tile = grid[dest_r][dest_c];
-                
-                // Can displacement occur using our stone?
-                if (!origin_tile.isEmpty() && 
-                    origin_tile.side == FACE::STONE && 
-                    origin_tile.player == our_side &&
-                    dest_tile.isEmpty() &&
-                    !is_player_scoring_slot(dest_c, dest_r, adversary, h, w, target_cols)) {
-                    std::cerr << "  [BLOCK] ✓ Located stone displacement: [" << origin_c << "," << origin_r 
-                              << "] -> [" << danger_c << "," << danger_r << "] -> [" << dest_c << "," << dest_r << "]\n";
-                    return Move{"push", {origin_c, origin_r}, {danger_c, danger_r}, {dest_c, dest_r}, ""};
-                }
-            }
-            ++offset_idx;
+        // Try displacing with our stones
+        Move stone_push = try_stone_push_displacement(grid, danger_c, danger_r, our_side, adversary, h, w, target_cols);
+        if (stone_push.action != "none") {
+            return stone_push;
         }
         
-        std::cerr << "  [BLOCK] Attempting to displace danger with our river pathways...\n";
-        
-        // Attempt to displace using our river
-        offset_idx = 0;
-        while (offset_idx < 4) {
-            const auto& delta = offsets[offset_idx];
-            int river_c = danger_c - delta.first;
-            int river_r = danger_r - delta.second;
-            
-            if (within_board_limits(river_c, river_r, h, w)) {
-                const auto& river_tile = grid[river_r][river_c];
-                
-                if (!river_tile.isEmpty() && 
-                    river_tile.side == FACE::RIVER && 
-                    river_tile.player == our_side) {
-                    
-                    std::cerr << "  [BLOCK] Located our river at [" << river_c << "," << river_r << "], analyzing displacement destinations...\n";
-                    
-                    // Identify where danger stone can be displaced via river
-                    // Utilize river_push=true and specify stone's owner (adversary)
-                    auto displacement_targets = MoveGenerator::explore_river_network(
-                        grid, river_c, river_r, danger_c, danger_r, adversary, h, w, target_cols, true
-                    );
-                    
-                    std::cerr << "  [BLOCK] Located " << displacement_targets.size() << " displacement targets\n";
-                    
-                    int target_idx = 0;
-                    while (target_idx < static_cast<int>(displacement_targets.size())) {
-                        int target_c = displacement_targets[target_idx][0];
-                        int target_r = displacement_targets[target_idx][1];
-                        
-                        std::cerr << "  [BLOCK] Evaluating target [" << target_c << "," << target_r << "]\n";
-                        
-                        // Displace to any location excluding adversary's target zone
-                        if (!is_player_scoring_slot(target_c, target_r, adversary, h, w, target_cols)) {
-                            std::cerr << "  [BLOCK] ✓ Located river displacement: [" << river_c << "," << river_r 
-                                      << "] -> [" << danger_c << "," << danger_r << "] -> [" << target_c << "," << target_r << "]\n";
-                            return Move{"push", {river_c, river_r}, {danger_c, danger_r}, {target_c, target_r}, ""};
-                        } else {
-                            std::cerr << "  [BLOCK] Target is adversary's scoring zone, bypassing\n";
-                        }
-                        ++target_idx;
-                    }
-                }
-            }
-            ++offset_idx;
+        // Try displacing with our rivers
+        Move river_push = try_river_push_displacement(grid, danger_c, danger_r, our_side, adversary, h, w, target_cols);
+        if (river_push.action != "none") {
+            return river_push;
         }
     } else {
         std::cerr << "  [BLOCK] Danger is already in scoring zone, cannot displace\n";
     }
     
-    // If it's a river danger, attempt rotating our rivers in the pathway
-    int segment_idx = 0;
-    while (segment_idx < static_cast<int>(defense.river_route_nodes.size())) {
-        int river_c = defense.river_route_nodes[segment_idx].first;
-        int river_r = defense.river_route_nodes[segment_idx].second;
-        
-        if (within_board_limits(river_c, river_r, h, w)) {
-            const auto& river_tile = grid[river_r][river_c];
-            
-            if (!river_tile.isEmpty() && 
-                river_tile.side == FACE::RIVER && 
-                river_tile.player == our_side) {
-                // Rotate this river to disrupt the pathway
-                return Move{"rotate", {river_c, river_r}, {river_c, river_r}, {}, ""};
-            }
-        }
-        ++segment_idx;
+    // Try rotating rivers in the pathway to disrupt
+    Move river_rotation = try_river_rotation_disruption(grid, defense, our_side, h, w);
+    if (river_rotation.action != "none") {
+        return river_rotation;
     }
     
     return Move{};
@@ -716,7 +764,7 @@ static bool locate_dual_move_danger(
                     int next_c = c + delta.first;
                     int next_r = r + delta.second;
                     
-                    if (within_board_limits(next_c, next_r, h, w) && grid[next_r][next_c].isEmpty()) {
+                    if (board_size(next_c, next_r, h, w) && grid[next_r][next_c].isEmpty()) {
                         // Simulate relocation to this position
                         CellMap test_grid = grid;
                         test_grid[next_r][next_c] = test_grid[r][c];
@@ -741,7 +789,7 @@ static bool locate_dual_move_danger(
                     int river_c = c + delta.first;
                     int river_r = r + delta.second;
                     
-                    if (within_board_limits(river_c, river_r, h, w)) {
+                    if (board_size(river_c, river_r, h, w)) {
                         const auto& river_tile = grid[river_r][river_c];
                         
                         if (!river_tile.isEmpty() && river_tile.side == FACE::RIVER) {
@@ -796,12 +844,50 @@ static const std::array<int, 11> distancePowerMap = {
     12900 // Index 10
 };
 
+// Gradient-based positional advantage matrix
+// Rows represent vertical position (0 = top, 12 = bottom)
+// Columns represent horizontal position (0 = leftmost, 11 = rightmost)
+// Higher values = more strategic positions
+static const std::vector<std::vector<double>> territorial_gradient_map = {
+    {50,  60,  70,  80,  90,  90,  90,  90,  80,  70,  60,  50},   // Row 0 - Top edge
+    {60,  80,  100, 150, 200, 200, 200, 200, 150, 100, 80,  60},   // Row 1
+    {70,  100, 200, 500, 800, 800, 800, 800, 500, 200, 100, 70},   // Row 2 - Circle scoring zone (key area)
+    {80,  120, 300, 1200, 2500, 2500, 2500, 2500, 1200, 300, 120, 80},   // Row 3 - Just below Circle scoring
+    {90,  140, 500, 1800, 3500, 3500, 3500, 3500, 1800, 500, 140, 90},   // Row 4 - Mid-upper strategic zone
+    {100, 160, 700, 2200, 5000, 5500, 5500, 5000, 2200, 700, 160, 100},  // Row 5 - Upper center
+    {100, 180, 900, 2800, 6500, 7000, 7000, 6500, 2800, 900, 180, 100},  // Row 6 - True center (highest)
+    {100, 160, 700, 2200, 5000, 5500, 5500, 5000, 2200, 700, 160, 100},  // Row 7 - Lower center
+    {90,  140, 500, 1800, 3500, 3500, 3500, 3500, 1800, 500, 140, 90},   // Row 8 - Mid-lower strategic zone
+    {80,  120, 300, 1200, 2500, 2500, 2500, 2500, 1200, 300, 120, 80},   // Row 9 - Just above Square scoring
+    {70,  100, 200, 500, 800, 800, 800, 800, 500, 200, 100, 70},   // Row 10 - Square scoring zone (key area)
+    {60,  80,  100, 150, 200, 200, 200, 200, 150, 100, 80,  60},   // Row 11
+    {50,  60,  70,  80,  90,  90,  90,  90,  80,  70,  60,  50}    // Row 12 - Bottom edge
+};
 
-int FrontWay::eval_front_piece(const CellMap& current_board_state, OWNER evaluating_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices, double weight_friendly, double weight_opponent) const {
+// Helper function to extract positional advantage from gradient map
+inline double extract_territorial_weight(int row_position, int col_position, int board_height, int board_width) {
+    // Normalize positions for different board sizes
+    // Map to 13x12 gradient (standard size)
+    const int normalized_row = (row_position * 12) / (board_height - 1);
+    const int normalized_col = (col_position * 11) / (board_width - 1);
+    
+    // Clamp to valid indices
+    const int safe_row = std::clamp(normalized_row, 0, 12);
+    const int safe_col = std::clamp(normalized_col, 0, 11);
+    
+    return territorial_gradient_map[safe_row][safe_col];
+}
+
+
+int OffensiveAnalyzer::calculate_piece_advancement_score(const CellMap& current_board_state, OWNER evaluating_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices, double weight_friendly, double weight_opponent) const {
     std::vector<int> friendly_proximity_scores;
     friendly_proximity_scores.reserve(32); // Reserve space to avoid reallocations
     std::vector<int> opponent_proximity_scores;
     opponent_proximity_scores.reserve(32); // Reserve space to avoid reallocations
+    
+    // Track positional advantage separately
+    double friendly_positional_advantage = 0.0;
+    double opponent_positional_advantage = 0.0;
 
     // --- : Calculate board-size-dependent variables ONCE ---
     // This value is constant for the entire loop.
@@ -829,7 +915,7 @@ int FrontWay::eval_front_piece(const CellMap& current_board_state, OWNER evaluat
             
             // Calculate distance and clamp it to the [0, max_distance_cap] range
             const int clamped_distance = std::clamp(
-                distance_to_own_scoring_area(col_idx, row_idx, current_piece_owner, board_height, board_width, scoring_column_indices), 
+                compute_manhattan_to_goal_zone(col_idx, row_idx, current_piece_owner, board_height, board_width, scoring_column_indices), 
                 0, 
                 max_distance_cap
             );
@@ -837,11 +923,16 @@ int FrontWay::eval_front_piece(const CellMap& current_board_state, OWNER evaluat
             // The proximity score is the inverse of the clamped distance
             const int proximity_score = max_distance_cap - clamped_distance;
             
+            // Extract positional weight from gradient map
+            const double positional_weight = extract_territorial_weight(row_idx, col_idx, board_height, board_width);
+            
             // Add the score to the correct vector
             if (current_piece_owner == evaluating_player) {
                 friendly_proximity_scores.push_back(proximity_score);
+                friendly_positional_advantage += positional_weight;
             } else {
                 opponent_proximity_scores.push_back(proximity_score);
+                opponent_positional_advantage += positional_weight;
             }
             ++col_idx;
         }
@@ -889,14 +980,19 @@ int FrontWay::eval_front_piece(const CellMap& current_board_state, OWNER evaluat
         ++idx;
     }
     
-    // Return the final weighted score
-    return static_cast<int>(weight_friendly * total_friendly_score + weight_opponent * total_opponent_score);
+    // Incorporate gradient-based positional advantage
+    // Distance score has higher weight (60%), positional advantage has lower weight (40%)
+    const double distance_component = weight_friendly * total_friendly_score + weight_opponent * total_opponent_score;
+    const double position_component = 0.4 * (weight_friendly * friendly_positional_advantage + weight_opponent * opponent_positional_advantage);
+    
+    // Return the final combined score
+    return static_cast<int>(distance_component + position_component);
 }
 
-// ---- [REFACTORED] IMPLEMENTATION OF BackWay ----
+// ---- [REFACTORED] IMPLEMENTATION OF DefensiveAnalyzer ----
 
-int BackWay::penalty_for_blocked_score_zone(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
-    int total_penalty = 0;
+int DefensiveAnalyzer::compute_scoring_zone_blockage_cost(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
+    int total_score = 0;
     
     // Get the coordinates for the current player's own scoring area
     auto own_scoring_cells = get_opponent_scoring_coordinates(opponent(current_player), board_height, board_width, scoring_column_indices);
@@ -910,18 +1006,38 @@ int BackWay::penalty_for_blocked_score_zone(const CellMap& current_board_state, 
         
         const auto& piece_in_scoring_cell = current_board_state[row_y][col_x];
         
-        // Penalize if the player has a RIVER in their own scoring area
-        if (!piece_in_scoring_cell.isEmpty() && piece_in_scoring_cell.player == current_player && piece_in_scoring_cell.side == FACE::RIVER) {
-            total_penalty -= 10000;
+        if (!piece_in_scoring_cell.isEmpty()) {
+            if (piece_in_scoring_cell.player == current_player) {
+                // Our pieces in our scoring zone
+                if (piece_in_scoring_cell.side == FACE::RIVER) {
+                    // HIGH BONUS: Our river is in the scoring zone (ready to convert)
+                    total_score += 10000;
+                } else if (piece_in_scoring_cell.side == FACE::STONE) {
+                    // HEFTY BONUS: Our stone is in the scoring zone (already scored!)
+                    total_score += 18000;
+                }
+            } else {
+                // OPPONENT pieces in OUR scoring zone - MASSIVE PENALTY!
+                const OWNER opp_player = opponent(current_player);
+                if (piece_in_scoring_cell.player == opp_player) {
+                    if (piece_in_scoring_cell.side == FACE::STONE) {
+                        // CRITICAL: Opponent stone in our scoring zone (blocks us!)
+                        total_score -= 40000;
+                    } else if (piece_in_scoring_cell.side == FACE::RIVER) {
+                        // WARNING: Opponent river in our scoring zone
+                        total_score -= 40000;
+                    }
+                }
+            }
         }
         
         ++coord_iterator;
     }
-    return total_penalty;
+    return total_score;
 }
 
 // ---- [REFACTORED] IMPLEMENTATION of Doorstep Threat ----
-int BackWay::evaluate_opponent_doorstep_threat(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
+int DefensiveAnalyzer::assess_immediate_threat_level(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
     const OWNER opp_player_id = opponent(current_player);
     
     // 1. Find the opponent's scoring row and the "threat" row right in front of it
@@ -929,7 +1045,7 @@ int BackWay::evaluate_opponent_doorstep_threat(const CellMap& current_board_stat
     const int threat_row_y = (opp_player_id == OWNER::SQUARE) ? opponent_scoring_row_y - 1 : opponent_scoring_row_y + 1;
 
     // Ensure threat_row is valid
-    if (!within_board_limits(0, threat_row_y, board_height, board_width)) {
+    if (!board_size(0, threat_row_y, board_height, board_width)) {
         return 0; // Threat row is off the board, no threat possible
     }
 
@@ -966,7 +1082,7 @@ int BackWay::evaluate_opponent_doorstep_threat(const CellMap& current_board_stat
 }
 
 // ---- [REFACTORED & OPTIMIZED] IMPLEMENTATION of River Network Scoring Threat ----
-int BackWay::evaluate_river_network_scoring_threat(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
+int DefensiveAnalyzer::measure_river_scoring_vulnerability(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
     const OWNER opp_player_id = opponent(current_player);
     const int opponent_scoring_row_y = (opp_player_id == OWNER::SQUARE) ? bottom_score_row(board_height) : top_score_row();
     
@@ -1006,7 +1122,7 @@ int BackWay::evaluate_river_network_scoring_threat(const CellMap& current_board_
                 int adj_cell_x = col_idx + offset_x;
                 int adj_cell_y = row_idx + offset_y;
                 
-                if (!within_board_limits(adj_cell_x, adj_cell_y, board_height, board_width)) {
+                if (!board_size(adj_cell_x, adj_cell_y, board_height, board_width)) {
                     ++offset_iterator;
                     continue;
                 }
@@ -1065,184 +1181,201 @@ int BackWay::evaluate_river_network_scoring_threat(const CellMap& current_board_
     return static_cast<int>(cumulative_penalty);
 }
 
-int RiverNetworkManager::evaluate_river_system_potential(
-    const CellMap& current_board_state, 
-    OWNER evaluating_player, 
-    int board_height, 
-    int board_width, 
-    const std::vector<int>& scoring_column_indices, 
-    double weight_friendly, 
-    double weight_opponent) const {
+// Helper: Calculate best score for ally stones using a river
+int FlowPathAnalyzer::calculate_friendly_river_benefit(
+    const CellMap& grid, 
+    int river_col, int river_row, 
+    int stone_col, int stone_row, 
+    OWNER active_player, 
+    int max_distance, 
+    int h, int w, 
+    const std::vector<int>& target_cols) const {
     
-    int total_friendly_potential = 0;
-    int total_opponent_potential = 0;
-    const OWNER rival_player = opponent(evaluating_player);
+    const auto reachable_positions = find_river_exit_positions(
+        grid, river_col, river_row, stone_col, stone_row, 
+        active_player, h, w, target_cols
+    );
     
-    // Pre-calculate board-size-dependent maximum distance once
-    int max_proximity_distance = 4; // Default for small boards (13x12)
-    if (board_height >= 17) {
-        max_proximity_distance = 10; // Large boards (17x16)
-    } else if (board_height >= 15) {
-        max_proximity_distance = 8; // Medium boards (15x14)
+    int optimal_score = 0;
+    
+    auto position_iter = reachable_positions.begin();
+    while (position_iter != reachable_positions.end()) {
+        const auto& coords = *position_iter;
+        const int exit_col = coords[0];
+        const int exit_row = coords[1];
+        
+        const int gap_to_target = std::clamp(
+            compute_manhattan_to_goal_zone(exit_col, exit_row, active_player, h, w, target_cols), 
+            0, max_distance
+        );
+        
+        const int proximity_value = max_distance - gap_to_target;
+        optimal_score = std::max(optimal_score, proximity_value);
+        
+        ++position_iter;
     }
     
-    // Direction offsets for adjacent cells
-    static constexpr std::array<std::pair<int, int>, 4> ADJACENCY_OFFSETS = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    return optimal_score;
+}
+
+// Helper: Calculate threat score for rival stones using a river
+int FlowPathAnalyzer::calculate_enemy_river_danger(
+    const CellMap& grid, 
+    int river_col, int river_row, 
+    int stone_col, int stone_row, 
+    OWNER rival_side, 
+    int max_distance, 
+    int h, int w, 
+    const std::vector<int>& target_cols) const {
     
-    int current_row = 0;
-    while (current_row < board_height) {
-        int current_col = 0;
-        while (current_col < board_width) {
-            const auto& examined_cell = current_board_state[current_row][current_col];
+    const auto rival_exits = find_river_exit_positions(
+        grid, river_col, river_row, stone_col, stone_row, 
+        rival_side, h, w, target_cols
+    );
+    
+    int worst_threat = 0;
+    
+    auto exit_iter = rival_exits.begin();
+    while (exit_iter != rival_exits.end()) {
+        const auto& exit_coords = *exit_iter;
+        const int threat_col = exit_coords[0];
+        const int threat_row = exit_coords[1];
+        
+        const int threat_distance = std::clamp(
+            compute_manhattan_to_goal_zone(threat_col, threat_row, rival_side, h, w, target_cols), 
+            0, max_distance
+        );
+        
+        const int threat_severity = max_distance - threat_distance;
+        worst_threat = std::max(worst_threat, threat_severity);
+        
+        ++exit_iter;
+    }
+    
+    return worst_threat;
+}
+
+int FlowPathAnalyzer::evaluate_river_pathway_strength(
+    const CellMap& grid, 
+    OWNER active_player, 
+    int h, int w, 
+    const std::vector<int>& target_cols, 
+    double ally_multiplier, 
+    double rival_multiplier) const {
+    
+    int ally_total_value = 0;
+    int rival_total_value = 0;
+    const OWNER rival_side = opponent(active_player);
+    
+    // Calculate max distance based on board size
+    int distance_cap = 4; // Small boards (13x12)
+    if (h >= 17) {
+        distance_cap = 10; // Large boards (17x16)
+    } else if (h >= 15) {
+        distance_cap = 8; // Medium boards (15x14)
+    }
+    
+    // Direction vectors for adjacent cells
+    static constexpr std::array<std::pair<int, int>, 4> neighbor_offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    
+    int row_idx = 0;
+    while (row_idx < h) {
+        int col_idx = 0;
+        while (col_idx < w) {
+            const auto& current_cell = grid[row_idx][col_idx];
             
-            // Only process river pieces
-            if (examined_cell.isEmpty() || examined_cell.side != FACE::RIVER) {
-                ++current_col;
+            // Only process river tiles
+            if (current_cell.isEmpty() || current_cell.side != FACE::RIVER) {
+                ++col_idx;
                 continue;
             }
             
-            // Count adjacent stones for both players
-            int adjacent_friendly_stones_count = 0;
-            int adjacent_opponent_stones_count = 0;
-            std::pair<int, int> friendly_stone_location = {-1, -1};
-            std::pair<int, int> opponent_stone_location = {-1, -1};
+            // Track adjacent stones
+            int ally_stone_count = 0;
+            int rival_stone_count = 0;
+            std::pair<int, int> ally_stone_pos = {-1, -1};
+            std::pair<int, int> rival_stone_pos = {-1, -1};
             
-            // Check all 4 adjacent cells
-            auto offset_it = ADJACENCY_OFFSETS.begin();
-            while (offset_it != ADJACENCY_OFFSETS.end()) {
-                const int neighbor_col = current_col + offset_it->first;
-                const int neighbor_row = current_row + offset_it->second;
+            // Scan all 4 neighbors
+            auto neighbor_iter = neighbor_offsets.begin();
+            while (neighbor_iter != neighbor_offsets.end()) {
+                const int adj_col = col_idx + neighbor_iter->first;
+                const int adj_row = row_idx + neighbor_iter->second;
                 
-                // Skip if out of bounds
-                if (!within_board_limits(neighbor_col, neighbor_row, board_height, board_width)) {
-                    ++offset_it;
+                // Boundary check
+                if (!board_size(adj_col, adj_row, h, w)) {
+                    ++neighbor_iter;
                     continue;
                 }
                 
-                // Skip if river itself is in scoring zone
-                if (is_player_scoring_slot(current_col, current_row, evaluating_player, board_height, board_width, scoring_column_indices) || 
-                    is_opponent_scoring_cell(evaluating_player, current_col, current_row, board_height, board_width, scoring_column_indices)) {
-                    ++offset_it;
+                // Skip if river is in scoring zone
+                if (is_player_scoring_slot(col_idx, row_idx, active_player, h, w, target_cols) || 
+                    is_opponent_scoring_cell(active_player, col_idx, row_idx, h, target_cols)) {
+                    ++neighbor_iter;
                     continue;
                 }
                 
-                const auto& adjacent_cell = current_board_state[neighbor_row][neighbor_col];
+                const auto& neighbor_cell = grid[adj_row][adj_col];
                 
-                // Skip empty cells or cells in scoring zones
-                if (adjacent_cell.isEmpty() || 
-                    is_player_scoring_slot(neighbor_col, neighbor_row, evaluating_player, board_height, board_width, scoring_column_indices) || 
-                    is_opponent_scoring_cell(evaluating_player, neighbor_col, neighbor_row, board_height, board_width, scoring_column_indices)) {
-                    ++offset_it;
+                // Skip empty or scoring zone cells
+                if (neighbor_cell.isEmpty() || 
+                    is_player_scoring_slot(adj_col, adj_row, active_player, h, w, target_cols) || 
+                    is_opponent_scoring_cell(active_player, adj_col, adj_row, h, target_cols)) {
+                    ++neighbor_iter;
                     continue;
                 }
                 
                 // Count stones by owner
-                if (adjacent_cell.player == evaluating_player) {
-                    ++adjacent_friendly_stones_count;
-                    if (friendly_stone_location.first == -1) {
-                        friendly_stone_location = {neighbor_col, neighbor_row};
+                if (neighbor_cell.player == active_player) {
+                    ++ally_stone_count;
+                    if (ally_stone_pos.first == -1) {
+                        ally_stone_pos = {adj_col, adj_row};
                     }
                 } else {
-                    ++adjacent_opponent_stones_count;
-                    if (opponent_stone_location.first == -1) {
-                        opponent_stone_location = {neighbor_col, neighbor_row};
+                    ++rival_stone_count;
+                    if (rival_stone_pos.first == -1) {
+                        rival_stone_pos = {adj_col, adj_row};
                     }
                 }
                 
-                ++offset_it;
+                ++neighbor_iter;
             }
             
-            // Evaluate friendly stone potential via this river
-            if (adjacent_friendly_stones_count > 0) {
-                const auto reachable_destinations = try_river_flow_path(
-                    current_board_state, 
-                    current_col, 
-                    current_row, 
-                    friendly_stone_location.first, 
-                    friendly_stone_location.second, 
-                    evaluating_player, 
-                    board_height, 
-                    board_width, 
-                    scoring_column_indices
+            // Process ally stones
+            if (ally_stone_count > 0) {
+                int best_ally_score = calculate_friendly_river_benefit(
+                    grid, col_idx, row_idx, ally_stone_pos.first, ally_stone_pos.second, 
+                    active_player, distance_cap, h, w, target_cols
                 );
                 
-                int best_destination_score = 0;
-                
-                auto dest_it = reachable_destinations.begin();
-                while (dest_it != reachable_destinations.end()) {
-                    const auto& destination_coords = *dest_it;
-                    const int dest_col = destination_coords[0];
-                    const int dest_row = destination_coords[1];
-                    
-                    const int distance_to_goal = std::clamp(
-                        distance_to_own_scoring_area(dest_col, dest_row, evaluating_player, board_height, board_width, scoring_column_indices), 
-                        0, 
-                        max_proximity_distance
-                    );
-                    
-                    // Proximity score: closer is better
-                    const int destination_proximity_score = max_proximity_distance - distance_to_goal;
-                    best_destination_score = std::max(best_destination_score, destination_proximity_score);
-                    
-                    ++dest_it;
-                }
-                
-                // Multiply by number of friendly stones to amplify value
-                total_friendly_potential += best_destination_score * adjacent_friendly_stones_count;
+                ally_total_value += best_ally_score * ally_stone_count;
             }
             
-            // Evaluate opponent stone potential via this river (threat assessment)
-            if (adjacent_opponent_stones_count > 0) {
-                const auto opponent_reachable_destinations = try_river_flow_path(
-                    current_board_state, 
-                    current_col, 
-                    current_row, 
-                    opponent_stone_location.first, 
-                    opponent_stone_location.second, 
-                    rival_player, 
-                    board_height, 
-                    board_width, 
-                    scoring_column_indices
+            // Process rival stones (threats)
+            if (rival_stone_count > 0) {
+                int best_rival_score = calculate_enemy_river_danger(
+                    grid, col_idx, row_idx, rival_stone_pos.first, rival_stone_pos.second, 
+                    rival_side, distance_cap, h, w, target_cols
                 );
                 
-                int best_opponent_destination_score = 0;
-                
-                auto opp_dest_it = opponent_reachable_destinations.begin();
-                while (opp_dest_it != opponent_reachable_destinations.end()) {
-                    const auto& opp_destination_coords = *opp_dest_it;
-                    const int opp_dest_col = opp_destination_coords[0];
-                    const int opp_dest_row = opp_destination_coords[1];
-                    
-                    const int opponent_distance_to_goal = std::clamp(
-                        distance_to_own_scoring_area(opp_dest_col, opp_dest_row, rival_player, board_height, board_width, scoring_column_indices), 
-                        0, 
-                        max_proximity_distance
-                    );
-                    
-                    const int opp_destination_proximity_score = max_proximity_distance - opponent_distance_to_goal;
-                    best_opponent_destination_score = std::max(best_opponent_destination_score, opp_destination_proximity_score);
-                    
-                    ++opp_dest_it;
-                }
-                
-                total_opponent_potential += best_opponent_destination_score * adjacent_opponent_stones_count;
+                rival_total_value += best_rival_score * rival_stone_count;
             }
             
-            ++current_col;
+            ++col_idx;
         }
-        ++current_row;
+        ++row_idx;
     }
     
-    // Return weighted differential score
+    // Return weighted combination
     return static_cast<int>(
-        weight_friendly * total_friendly_potential + 
-        weight_opponent * total_opponent_potential
+        ally_multiplier * ally_total_value + 
+        rival_multiplier * rival_total_value
     );
 }
 
 
 
-std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const CellMap& board,
+std::vector<std::vector<int>> FlowPathAnalyzer::find_river_exit_positions(const CellMap& board,
     int start_x, int start_y,
     int prev_x, int prev_y,
     OWNER player,
@@ -1271,7 +1404,7 @@ std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const Cel
             int nx = cx + dx;
             int ny = cy + dy;
 
-            if (!within_board_limits(nx, ny, rows, cols)) continue;
+            if (!board_size(nx, ny, rows, cols)) continue;
             
             const int flat_idx = ny * cols + nx;
             if (visited[flat_idx]) continue;
@@ -1279,7 +1412,7 @@ std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const Cel
             const auto& cell = board[ny][nx];
 
             if (cell.isEmpty()) {
-                if (!is_opponent_scoring_cell(player, nx, ny, rows, cols, scoring_cols)) {
+                if (!is_opponent_scoring_cell(player, nx, ny, rows, scoring_cols)) {
                     reachable.push_back({nx, ny});
                 }
             } else if (cell.side != FACE::STONE) { // i.e., is a River
@@ -1291,16 +1424,14 @@ std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const Cel
     return reachable;
 }
 
-// ---- IMPLEMENTATION OF TacticalEvaluator ----
-
-TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_weight) 
-    : friendly_component_weight(friendly_weight), opponent_component_weight(opponent_weight) {
+PositionEvaluator::PositionEvaluator(double ally_coefficient, double enemy_coefficient) 
+    : ally_score_multiplier(ally_coefficient), enemy_score_multiplier(enemy_coefficient) {
     
-    attack_manager = std::make_unique<FrontWay>();
-    defense_manager = std::make_unique<BackWay>();
-    river_manager = std::make_unique<RiverNetworkManager>();
+    advancement_evaluator = std::make_unique<OffensiveAnalyzer>();
+    blocking_evaluator = std::make_unique<DefensiveAnalyzer>();
+    waterway_evaluator = std::make_unique<FlowPathAnalyzer>();
 
-    heuristic_methods["Final_Evaluation"] = [this](const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) {
+    evaluation_strategies["Final_Evaluation"] = [this](const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) {
 
     // Dynamic weights based on board size
     double attack_weight = 10.0;
@@ -1335,31 +1466,31 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
     }
     // --- End of new logic ---
     // return static_cast<int>(
-    //     attack_weight * attack_manager->eval_front_piece(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
+    //     attack_weight * advancement_evaluator->calculate_piece_advancement_score(board, player, rows, cols, score_cols, ally_score_multiplier, enemy_score_multiplier) 
     //         // stage_term
-    //             + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
-    //             + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
-    //             + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
-    //             + defense_manager->evaluate_river_network_scoring_threat(board, player, rows, cols, score_cols)
+    //             + waterway_evaluator->evaluate_river_system_potential(board, player, rows, cols, score_cols, ally_score_multiplier, enemy_score_multiplier) 
+    //             + blocking_evaluator->compute_scoring_zone_blockage_cost(board, player, rows, cols, score_cols)
+    //             + blocking_evaluator->assess_immediate_threat_level(board, player, rows, cols, score_cols)
+    //             + blocking_evaluator->measure_river_scoring_vulnerability(board, player, rows, cols, score_cols)
     //             // + feeder_term      <- NEEDS TUNING
     //             // + beam_term        <- NEEDS TUNING very good blocking features set weights optimally
     //         );
     return static_cast<int>(
-            attack_weight * attack_manager->eval_front_piece(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
-                   + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
-                   + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
+            attack_weight * advancement_evaluator->calculate_piece_advancement_score(board, player, rows, cols, score_cols, ally_score_multiplier, enemy_score_multiplier) 
+                   + waterway_evaluator->evaluate_river_pathway_strength(board, player, rows, cols, score_cols, ally_score_multiplier, enemy_score_multiplier) 
+                   + blocking_evaluator->compute_scoring_zone_blockage_cost(board, player, rows, cols, score_cols)
                 );
     };
 }
 
-void TacticalEvaluator::update_evaluation_weights(double friendly_weight, double opponent_weight) {
-    friendly_component_weight = friendly_weight;
-    opponent_component_weight = opponent_weight;
+void PositionEvaluator::adjust_weighting_factors(double ally_coefficient, double enemy_coefficient) {
+    ally_score_multiplier = ally_coefficient;
+    enemy_score_multiplier = enemy_coefficient;
 }
 
-int TacticalEvaluator::evaluate_board_state(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, std::string_view method) const {
-    auto it = heuristic_methods.find(std::string(method));
-    if (it != heuristic_methods.end()) { 
+int PositionEvaluator::compute_position_value(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, std::string_view method) const {
+    auto it = evaluation_strategies.find(std::string(method));
+    if (it != evaluation_strategies.end()) { 
         return it->second(board, player, rows, cols, score_cols);
     }
     throw std::invalid_argument("Unknown evaluation method: " + std::string(method));
@@ -1395,7 +1526,7 @@ void MoveGenerator::get_actions_for_piece(const CellMap& board, int x, int y, OW
         auto flow_h = explore_river_network(temp_board_h, x, y, x, y, player, rows, cols, score_cols, false);
         bool safe_h = true;
         for (const auto& dest : flow_h) {
-            if (is_opponent_scoring_cell(player, dest[0], dest[1], rows, cols, score_cols)) {
+            if (is_opponent_scoring_cell(player, dest[0], dest[1], rows, score_cols)) {
                 safe_h = false;
                 break;
             }
@@ -1411,7 +1542,7 @@ void MoveGenerator::get_actions_for_piece(const CellMap& board, int x, int y, OW
         auto flow_v = explore_river_network(temp_board_v, x, y, x, y, player, rows, cols, score_cols, false);
         bool safe_v = true;
         for (const auto& dest : flow_v) {
-            if (is_opponent_scoring_cell(player,dest[0], dest[1], rows, cols, score_cols)) {
+            if (is_opponent_scoring_cell(player,dest[0], dest[1], rows, score_cols)) {
                 safe_v = false;
                 break;
             }
@@ -1431,7 +1562,7 @@ void MoveGenerator::get_actions_for_piece(const CellMap& board, int x, int y, OW
         auto flow_r = explore_river_network(temp_board_r, x, y, x, y, player, rows, cols, score_cols, false);
         bool safe_r = true;
         for (const auto& dest : flow_r) {
-            if (is_opponent_scoring_cell(player, dest[0], dest[1],  rows, cols, score_cols)) {
+            if (is_opponent_scoring_cell(player, dest[0], dest[1], rows, score_cols)) {
                 safe_r = false;
                 break;
             }
@@ -1451,8 +1582,8 @@ void MoveGenerator::get_actions_for_piece(const CellMap& board, int x, int y, OW
             int next_x = x + dx;
             int next_y = y + dy;
             
-            if (!within_board_limits(next_x, next_y, rows, cols) || 
-                is_opponent_scoring_cell(player, next_x, next_y, rows, cols, score_cols)) continue;
+            if (!board_size(next_x, next_y, rows, cols) || 
+                is_opponent_scoring_cell(player, next_x, next_y, rows, score_cols)) continue;
             
             const auto& target_cell = board[next_y][next_x];
             
@@ -1473,7 +1604,7 @@ void MoveGenerator::get_actions_for_piece(const CellMap& board, int x, int y, OW
         int next_x = x + dx;
         int next_y = y + dy;
 
-        if (!within_board_limits(next_x, next_y, rows, cols) || is_opponent_scoring_cell(player, next_x, next_y,  rows, cols, score_cols)) continue;
+        if (!board_size(next_x, next_y, rows, cols) || is_opponent_scoring_cell(player, next_x, next_y, rows, score_cols)) continue;
 
         const auto& target_cell = board[next_y][next_x];
         
@@ -1492,9 +1623,9 @@ void MoveGenerator::get_actions_for_piece(const CellMap& board, int x, int y, OW
                 int push_dest_x = next_x + dx;
                 int push_dest_y = next_y + dy;
                 OWNER target_owner = target_cell.player;
-                if (within_board_limits(push_dest_x, push_dest_y, rows, cols) && 
+                if (board_size(push_dest_x, push_dest_y, rows, cols) && 
                     board[push_dest_y][push_dest_x].isEmpty() &&
-                    !is_opponent_scoring_cell(target_owner, push_dest_x, push_dest_y, rows, cols, score_cols)) {
+                    !is_opponent_scoring_cell(target_owner, push_dest_x, push_dest_y, rows, score_cols)) {
                     moves_list.emplace_back("push", std::vector<int>{x, y}, std::vector<int>{next_x, next_y}, std::vector<int>{push_dest_x, push_dest_y});
                 }
             } else { // River-on-Stone push
@@ -1541,8 +1672,8 @@ std::vector<std::vector<int>> MoveGenerator::explore_river_network(
         for (const auto& [dx, dy] : directions) {
             int nx = x + dx;
             int ny = y + dy;
-            while (within_board_limits(nx, ny, rows, cols)) {
-                if (is_opponent_scoring_cell(player,nx, ny,  rows, cols, score_cols)) break;
+            while (board_size(nx, ny, rows, cols)) {
+                if (is_opponent_scoring_cell(player,nx, ny, rows, score_cols)) break;
                 
                 if (nx == moving_sx && ny == moving_sy) {
                     nx += dx; ny += dy; continue;
@@ -1637,27 +1768,36 @@ bool BoardSimulator::is_win_state(const CellMap& board, int rows, int cols, cons
     return false;
 }
 
-// ---- IMPLEMENTATION OF SearchManager ----
 
-SearchManager::SearchManager(const StudentAgent& agent_ref) : agent(agent_ref) {
-    init_zobrist(); 
+
+GameTreeExplorer::GameTreeExplorer(const StudentAgent& agent_ref) : agent(agent_ref) {
+    init_hash(); 
 }
 
-void SearchManager::init_zobrist() {
-    std::mt19937_64 prng(std::random_device{}()); // 64-bit Mersenne Twister
+void GameTreeExplorer::init_hash() {
+    std::mt19937_64 prng(std::random_device{}()); 
     std::uniform_int_distribution<uint64_t> dist(0, std::numeric_limits<uint64_t>::max());
 
-    for (int i = 0; i < 17; ++i) { // Max rows
-        for (int j = 0; j < 16; ++j) { // Max cols
-            for (int k = 0; k < 7; ++k) { // Piece types
-                zobrist_table[i][j][k] = dist(prng);
+    int size_i = 17; // Max rows
+    int i = 0;
+    while (i < size_i) {
+        int size_j = 16; // Max cols
+        int j = 0;
+        while (j < size_j) {
+            int size_k = 7; // Piece types
+            int k = 0;
+            while (k < size_k) {
+                hash_table[i][j][k] = dist(prng);
+                ++k;
             }
+            ++j;
         }
+        ++i;
     }
-    zobrist_turn_key = dist(prng);
+    hash_turn_key = dist(prng);
 }
 
-int SearchManager::get_piece_index(const Piece& piece) const {
+int GameTreeExplorer::get_piece_index(const Piece& piece) const {
     if (piece.isEmpty()) return 0;
     if (piece.player == OWNER::SQUARE) {
         if (piece.side == FACE::STONE) return 1;
@@ -1670,20 +1810,24 @@ int SearchManager::get_piece_index(const Piece& piece) const {
     }
 }
 
-uint64_t SearchManager::compute_hash(const CellMap& board, OWNER player, int rows, int cols) const {
+uint64_t GameTreeExplorer::compute_hash(const CellMap& board, OWNER player, int rows, int cols) const {
     uint64_t hash = 0;
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < cols; ++x) {
-            hash ^= zobrist_table[y][x][get_piece_index(board[y][x])];
+    int y = 0;
+    while (y < rows) {
+        int x = 0;
+        while (x < cols) {
+            hash ^= hash_table[y][x][get_piece_index(board[y][x])];
+            ++x;
         }
+        ++y;
     }
     if (player == agent.opp_side_) {
-        hash ^= zobrist_turn_key;
+        hash ^= hash_turn_key;
     }
     return hash;
 }
 
-Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, const std::set<uint64_t>& position_history) {
+Move GameTreeExplorer::find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, const std::set<uint64_t>& position_history) {
     const auto start_time = std::chrono::steady_clock::now();
     double time_allowance = std::min(1.5,current_player_time * 0.85);
     const OWNER opponent_player = agent.opp_side_; 
@@ -1937,7 +2081,7 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     return best_action;
 }
 
-double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, double alpha, double beta, OWNER current_player, int rows, int cols, const std::vector<int>& score_cols, const std::set<uint64_t>& position_history) const {
+double GameTreeExplorer::alpha_beta_search(const CellMap& board_state, int depth, double alpha, double beta, OWNER current_player, int rows, int cols, const std::vector<int>& score_cols, const std::set<uint64_t>& position_history) const {
     
     // ---- TT LOOKUP ----
     double original_alpha = alpha;
@@ -1949,44 +2093,44 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
     
     auto it = transposition_table.find(hash);
     if (it != transposition_table.end()) {
-        const TTEntry& entry = it->second;
-        if (entry.depth >= depth) { 
-            if (entry.flag == TTFlag::EXACT) {
-                return entry.score; 
+        const TranspositionTbl& cached_entry = it->second;
+        if (cached_entry.search_depth >= depth) { 
+            if (cached_entry.bound_type == TTFlag::EXACT) {
+                return cached_entry.evaluation_score; 
             }
-            if (entry.flag == TTFlag::LOWER_BOUND) {
-                alpha = std::max(alpha, entry.score); 
-            } else if (entry.flag == TTFlag::UPPER_BOUND) {
-                beta = std::min(beta, entry.score); 
+            if (cached_entry.bound_type == TTFlag::LOWER_BOUND) {
+                alpha = std::max(alpha, cached_entry.evaluation_score); 
+            } else if (cached_entry.bound_type == TTFlag::UPPER_BOUND) {
+                beta = std::min(beta, cached_entry.evaluation_score); 
             }
             
             if (alpha >= beta) {
-                return entry.score; 
+                return cached_entry.evaluation_score; 
             }
         }
     }
 
     if (BoardSimulator::is_win_state(board_state, rows, cols, score_cols) || depth == 0) {
-        double score = agent.heuristic_evaluator.evaluate_board_state(board_state, agent.side_, rows, cols, score_cols);
+        double score = agent.heuristic_evaluator.compute_position_value(board_state, agent.side_, rows, cols, score_cols);
         
-        TTEntry entry;
-        entry.score = score;
-        entry.depth = depth; 
-        entry.flag = TTFlag::EXACT;
-        transposition_table[hash] = entry;
+        TranspositionTbl new_entry;
+        new_entry.evaluation_score = score;
+        new_entry.search_depth = depth; 
+        new_entry.bound_type = TTFlag::EXACT;
+        transposition_table[hash] = new_entry;
         
         return score;
     }
 
     auto possible_moves = MoveGenerator::calculate_possible_actions(board_state, current_player, rows, cols, score_cols);
     if (possible_moves.empty()) {
-        double score = agent.heuristic_evaluator.evaluate_board_state(board_state, agent.side_, rows, cols, score_cols);
+        double score = agent.heuristic_evaluator.compute_position_value(board_state, agent.side_, rows, cols, score_cols);
         
-        TTEntry entry;
-        entry.score = score;
-        entry.depth = depth;
-        entry.flag = TTFlag::EXACT;
-        transposition_table[hash] = entry;
+        TranspositionTbl new_entry;
+        new_entry.evaluation_score = score;
+        new_entry.search_depth = depth;
+        new_entry.bound_type = TTFlag::EXACT;
+        transposition_table[hash] = new_entry;
         
         return score;
     }
@@ -1998,7 +2142,7 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
         quickly_scored_moves.reserve(possible_moves.size());
         for (const auto& move : possible_moves) {
             CellMap next_board = BoardSimulator::get_next_board_state(board_state, move);
-            double quick_score = agent.heuristic_evaluator.evaluate_board_state(next_board, agent.side_, rows, cols, score_cols);
+            double quick_score = agent.heuristic_evaluator.compute_position_value(next_board, agent.side_, rows, cols, score_cols);
             quickly_scored_moves.emplace_back(move, quick_score);
         }
         std::sort(quickly_scored_moves.begin(), quickly_scored_moves.end(), [is_maximizing_player](const ScoredMove& a, const ScoredMove& b) {
@@ -2035,17 +2179,17 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
         score_to_store = min_score;
     }
 
-    TTEntry entry;
-    entry.score = score_to_store;
-    entry.depth = depth; 
+    TranspositionTbl new_entry;
+    new_entry.evaluation_score = score_to_store;
+    new_entry.search_depth = depth; 
     if (score_to_store <= original_alpha) {
-        entry.flag = TTFlag::UPPER_BOUND;
+        new_entry.bound_type = TTFlag::UPPER_BOUND;
     } else if (score_to_store >= beta) {
-        entry.flag = TTFlag::LOWER_BOUND;
+        new_entry.bound_type = TTFlag::LOWER_BOUND;
     } else {
-        entry.flag = TTFlag::EXACT;
+        new_entry.bound_type = TTFlag::EXACT;
     }
-    transposition_table[hash] = entry;
+    transposition_table[hash] = new_entry;
 
     return score_to_store;
 }
@@ -2136,53 +2280,20 @@ bool StudentAgent::validate_opening_move(const CellMap& board, const Move& move,
 
 
 void StudentAgent::set_heuristic_weights(double weight_a, double weight_b) {
-    heuristic_evaluator.update_evaluation_weights(weight_a, weight_b);
+    heuristic_evaluator.adjust_weighting_factors(weight_a, weight_b);
 }
 
 double StudentAgent::evaluate_with_method(const Board& py_board, int rows, int cols, const std::vector<int>& score_cols, std::string_view method) const {
     CellMap board = convert_pyboard_to_fastboard(py_board, rows, cols);
-    return heuristic_evaluator.evaluate_board_state(board, side_, rows, cols, score_cols, method);
+    return heuristic_evaluator.compute_position_value(board, side_, rows, cols, score_cols, method);
 }
 
 Move StudentAgent::choose(const Board& py_board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, float opponent_time) {
 
     CellMap board = convert_pyboard_to_fastboard(py_board, rows, cols);
-    
-    // ---- [NEWLY ADDED OPENING BOOK LOGIC - robust version] ----
-    // if (opening_book_active_ && opening_book_index_ < opening_book_moves_[side_].size()) {
-    //     const auto &book_moves = opening_book_moves_.at(side_);
-
-    //     // Find the first valid book move at-or-after opening_book_index_
-    //     int chosen_index = -1;
-    //     for (size_t i = opening_book_index_; i < book_moves.size(); ++i) {
-    //         if (validate_opening_move(board, book_moves[i], rows, cols, score_cols)) {
-    //             chosen_index = static_cast<int>(i);
-    //             break;
-    //         }
-    //     }
-
-    //     if (chosen_index >= 0) {
-    //         const Move &next_move = book_moves[chosen_index];
-
-    //         // Advance index to the move AFTER the one we are playing
-    //         opening_book_index_ = chosen_index + 1;
-
-    //         // Update position history: insert current position's hash (as before)
-    //         SearchManager temp_search_manager(*this);
-    //         uint64_t current_hash = temp_search_manager.compute_hash(board, side_, rows, cols);
-    //         position_history.insert(current_hash);
-
-    //         return next_move;
-    //     } else {
-    //         // No valid book move found (opponent interfered with the planned sequence).
-    //         opening_book_active_ = false;
-    //         // fall-through to minimax below
-    //     }
-    // }
-    // ---- [END OPENING BOOK LOGIC] ----
 
     
-    SearchManager search_manager(*this);
+    GameTreeExplorer search_manager(*this);
 
     uint64_t current_hash = search_manager.compute_hash(board, side_, rows, cols);
     position_history.insert(current_hash);

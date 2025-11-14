@@ -86,7 +86,7 @@ constexpr int top_score_row() noexcept { return 2; }
 
 constexpr int bottom_score_row(int rows) noexcept { return rows - 3; }
 
-constexpr bool within_board_limits(int x, int y, int rows, int cols) noexcept {
+constexpr bool board_size(int x, int y, int rows, int cols) noexcept {
     // Single comparison using unsigned arithmetic trick
     return static_cast<unsigned>(x) < static_cast<unsigned>(cols) && 
            static_cast<unsigned>(y) < static_cast<unsigned>(rows);
@@ -95,10 +95,19 @@ constexpr bool within_board_limits(int x, int y, int rows, int cols) noexcept {
 
 using CellMap = std::vector<std::vector<Piece>>;
 
+// Defense information structure - reordered attributes for cache efficiency
+struct Defend {
+    bool is_direct_attack = false;  // true if direct move to score, false if via river
+    std::vector<std::pair<int, int>> river_route_nodes;
+    int target_col = -1;
+    int target_row = -1;
+    int river_access_col = -1;
+    int river_access_row = -1;
+};
 
 std::vector<std::pair<int, int>> get_opponent_scoring_coordinates(OWNER player, int rows, int cols, const std::vector<int>& score_cols);
 
-bool is_opponent_scoring_cell(OWNER player, int x, int y, int rows, int cols, const std::vector<int>& score_cols);
+bool is_opponent_scoring_cell(OWNER player, int x, int y, int rows, const std::vector<int>& score_cols);
 
 inline bool is_player_scoring_slot(
     int x, int y,
@@ -127,36 +136,27 @@ std::vector<std::pair<int, int>> get_player_scoring_coordinates(OWNER player, in
 // Conversion function
 CellMap convert_pyboard_to_fastboard(const Board& py_board, int rows, int cols);
 
-// ---- COMPONENT CLASSES ----
-
-class FrontWay {
-public:
-    int eval_front_piece(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
-    std::array<int, 9> get_distance_histogram(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
-    int evaluate_rivers_ready_to_score(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
-    int evaluate_rivers_one_move_from_scoring(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const; // NEW METHOD
-};
-
 class BackWay {
 public:
     int penalty_for_blocked_score_zone(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
     int evaluate_opponent_doorstep_threat(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
     int evaluate_river_network_scoring_threat(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
-    int penalty_for_idle_pieces_near_scoring(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
-    int penalty_for_stone_to_river_in_scoring_area(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const; // NEW METHOD
 };
-struct BeamStats {
-    int total = 0;            // Total horizontal rivers in the "attacking" half
-    int near_band_edges = 0;  // H-rivers near opponent's scoring band edges
-    int run2plus = 0;         // H-rivers that are part of a chain >= 2
-};
-class RiverNetworkManager {
+
+class FrontWay {
 public:
-    int evaluate_river_system_potential(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
-    std::array<int, 3> count_vertical_feeder_obstacles(const CellMap& board, OWNER player, int rows, int cols) const;
-    BeamStats calculate_beam_statistics(const CellMap& board, OWNER player, int rows, int cols) const;
+    int eval_front_piece(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
+    std::array<int, 9> get_distance_histogram(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols) const;
+};
+
+class FlowPathAnalyzer {
+public:
+    int assess_waterway_connectivity(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
+    
 private:
-    std::vector<std::vector<int>> try_river_flow_path(const CellMap& board,
+    int compute_ally_stone_potential(const CellMap& grid, int river_col, int river_row, int stone_col, int stone_row, OWNER active_player, int max_distance, int h, int w, const std::vector<int>& target_cols) const;
+    int compute_rival_stone_threat(const CellMap& grid, int river_col, int river_row, int stone_col, int stone_row, OWNER rival_side, int max_distance, int h, int w, const std::vector<int>& target_cols) const;
+    std::vector<std::vector<int>> trace_waterway_exits(const CellMap& board,
     int start_x, int start_y,
     int prev_x, int prev_y,
     OWNER player,
@@ -165,9 +165,9 @@ private:
 };
 
 // ---- MAIN EVALUATOR ----
-class TacticalEvaluator {
+class PlanMaker {
 public:
-    TacticalEvaluator(double friendly_weight = 1.0, double opponent_weight = -1.0);
+    PlanMaker(double friendly_weight = 1.0, double opponent_weight = -1.0);
     
     void update_evaluation_weights(double friendly_weight, double opponent_weight);
     
@@ -180,7 +180,7 @@ private:
     std::unique_ptr<FrontWay> attack_manager;
     std::unordered_map<std::string, std::function<int(const CellMap&, OWNER, int, int, const std::vector<int>&)>> heuristic_methods;
     std::unique_ptr<BackWay> defense_manager;
-    std::unique_ptr<RiverNetworkManager> river_manager;
+    std::unique_ptr<FlowPathAnalyzer> river_manager;
 };
 
 // ---- MOVE STRUCT ----
@@ -235,9 +235,9 @@ public:
 
 class StudentAgent; // Forward declaration
 
-class SearchManager {
+class GameTreeExplorer {
 public:
-    explicit SearchManager(const StudentAgent& agent_ref);
+    explicit GameTreeExplorer(const StudentAgent& agent_ref);
     Move find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, const std::set<uint64_t>& position_history);
 
     int get_piece_index(const Piece& piece) const;
@@ -255,18 +255,18 @@ public:
 
     enum class TTFlag : uint8_t { EXACT, LOWER_BOUND, UPPER_BOUND };
     
-    struct TTEntry {
-        double score;
-        int depth;
-        TTFlag flag;
+    struct TranspositionTbl {
+        int search_depth;
+        double evaluation_score;
+        TTFlag bound_type;
     };
 
-    mutable std::unordered_map<uint64_t, TTEntry> transposition_table;
+    mutable std::unordered_map<uint64_t, TranspositionTbl> transposition_table;
     
-    std::array<std::array<std::array<uint64_t, 7>, 16>, 17> zobrist_table;
-    uint64_t zobrist_turn_key;
+    std::array<std::array<std::array<uint64_t, 7>, 16>, 17> hash_table;
+    uint64_t hash_turn_key;
 
-    void init_zobrist();
+    void init_hash();
 };
 
 class StudentAgent {
@@ -280,7 +280,7 @@ public:
     Move choose(const Board& py_board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, float opponent_time);
 
 private:
-    friend class SearchManager;
+    friend class GameTreeExplorer;
 
     std::string side_str_;
     OWNER side_;
@@ -288,7 +288,7 @@ private:
 
     std::random_device rd;
     std::mt19937 prng; 
-    mutable TacticalEvaluator heuristic_evaluator;
+    mutable PlanMaker heuristic_evaluator;
     std::set<uint64_t> position_history;
 
     // ---- [UPDATED: OPENING BOOK LOGIC ADDED] ----
