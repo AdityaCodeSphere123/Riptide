@@ -893,39 +893,6 @@ int FrontWay::eval_front_piece(const CellMap& current_board_state, OWNER evaluat
     return static_cast<int>(weight_friendly * total_friendly_score + weight_opponent * total_opponent_score);
 }
 
-
-// ---- [REFACTORED] IMPLEMENTATION of Distance Histogram ----
-std::array<int, 9> FrontWay::get_distance_histogram(const CellMap& current_board_state, OWNER target_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
-    std::array<int, 9> distance_buckets{}; // Zero-initialized
-    
-    int row_idx = 0;
-    while (row_idx < board_height) {
-        int col_idx = 0;
-        while (col_idx < board_width) {
-            const auto& current_piece = current_board_state[row_idx][col_idx];
-            
-            // Only count *this player's* stones
-            if (current_piece.isEmpty() || current_piece.player != target_player || current_piece.side != FACE::STONE) {
-                ++col_idx;
-                continue;
-            }
-
-            // Get distance to this player's scoring area
-            int distance_from_score_area = distance_to_own_scoring_area(col_idx, row_idx, target_player, board_height, board_width, scoring_column_indices);
-            
-            // --- Optimization: Use std::clamp ---
-            // Clamp distance to fit in the 0-8 buckets
-            distance_from_score_area = std::clamp(distance_from_score_area, 0, 8);
-            
-            distance_buckets[distance_from_score_area]++;
-
-            ++col_idx;
-        }
-        ++row_idx;
-    }
-    return distance_buckets;
-}
-
 // ---- [REFACTORED] IMPLEMENTATION OF BackWay ----
 
 int BackWay::penalty_for_blocked_score_zone(const CellMap& current_board_state, OWNER current_player, int board_height, int board_width, const std::vector<int>& scoring_column_indices) const {
@@ -1096,51 +1063,6 @@ int BackWay::evaluate_river_network_scoring_threat(const CellMap& current_board_
     }
     
     return static_cast<int>(cumulative_penalty);
-}
-
-// ---- IMPLEMENTATION OF RiverNetworkManager ----
-std::array<int, 3> RiverNetworkManager::count_vertical_feeder_obstacles(const CellMap& board, OWNER player, int rows, int cols) const {
-    std::array<int, 3> cnt{0, 0, 0};
-    
-    // 1. Get the target scoring row for this player
-    // (Square scores at bottom, Circle scores at top)
-    const int targetRow = (player == OWNER::SQUARE) ? bottom_score_row(rows) : top_score_row();
-
-    for (int y = 0; y < rows; ++y) {
-        for (int x = 0; x < cols; ++x) {
-            const auto& p = board[y][x];
-            
-            // 2. Find one of our vertical rivers
-            if (p.isEmpty() || p.player != player || p.side != FACE::RIVER || p.orientation != ORIENTATION::VERTICAL) {
-                continue;
-            }
-
-            // 3. Count obstacles between here and the target row
-            int ob = 0;
-            int y0 = std::min(y, targetRow);
-            int y1 = std::max(y, targetRow);
-
-            for (int yy = y0; yy <= y1; ++yy) {
-                if (yy == y) continue; // Skip the river's own square
-                
-                const auto& cell = board[yy][x];
-                if (cell.isEmpty()) continue;
-
-                // An obstacle is ANY stone or ANY horizontal river
-                if (cell.side == FACE::STONE || cell.orientation == ORIENTATION::HORIZONTAL) {
-                    ob++;
-                }
-            }
-
-            // 4. Bucket the result
-            if (ob >= 2) {
-                cnt[2]++;
-            } else {
-                cnt[ob]++;
-            }
-        }
-    }
-    return cnt;
 }
 
 int RiverNetworkManager::evaluate_river_system_potential(
@@ -1369,79 +1291,6 @@ std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const Cel
     return reachable;
 }
 
-BeamStats RiverNetworkManager::calculate_beam_statistics(const CellMap& current_board_state, OWNER evaluating_player, int board_height, int board_width) const {
-    BeamStats statistics_accumulator;
-    
-    // Determine opponent's scoring row for proximity analysis
-    const OWNER rival_player = opponent(evaluating_player);
-    const int opponent_scoring_row = (rival_player == OWNER::SQUARE) ? bottom_score_row(board_height) : top_score_row();
-
-    // Define attacking half boundaries based on player orientation
-    // Circle attacks from bottom (scores at top), Square attacks from top (scores at bottom)
-    const int attacking_zone_start = (evaluating_player == OWNER::CIRCLE) ? (board_height / 2) + 1 : 0;
-    const int attacking_zone_end = (evaluating_player == OWNER::CIRCLE) ? board_height - 1 : (board_height / 2) - 1;
-    
-    // Lambda: Check if column is adjacent to central scoring columns
-    // These edge columns (3, 4, 7, 8) are strategically important for blocking
-    auto is_strategic_edge_column = [](int column_index) constexpr -> bool { 
-        return (column_index == 3 || column_index == 4 || column_index == 7 || column_index == 8); 
-    };
-
-    // Scan entire board for horizontal river beams
-    int current_row = 0;
-    while (current_row < board_height) {
-        int current_col = 0;
-        while (current_col < board_width) {
-            const auto& examined_piece = current_board_state[current_row][current_col];
-
-            // Filter: Only process our horizontal rivers
-            if (examined_piece.isEmpty() || 
-                examined_piece.player != evaluating_player || 
-                examined_piece.side != FACE::RIVER || 
-                examined_piece.orientation != ORIENTATION::HORIZONTAL) {
-                ++current_col;
-                continue;
-            }
-
-            // --- Statistic 1: Total horizontal rivers in attacking zone ---
-            if (current_row >= attacking_zone_start && current_row <= attacking_zone_end) {
-                ++statistics_accumulator.total;
-            }
-
-            // --- Statistic 2: Rivers near opponent's scoring band on strategic edges ---
-            // These are particularly valuable for blocking opponent's scoring attempts
-            const bool is_adjacent_to_opponent_scoring = (current_row == opponent_scoring_row - 1 || 
-                                                          current_row == opponent_scoring_row + 1);
-            const bool is_on_strategic_column = is_strategic_edge_column(current_col);
-            
-            if (is_adjacent_to_opponent_scoring && is_on_strategic_column) {
-                ++statistics_accumulator.near_band_edges;
-            }
-
-            // --- Statistic 3: Consecutive horizontal rivers (run length ≥ 2) ---
-            // Check if the next piece to the right is also our horizontal river
-            const int next_col = current_col + 1;
-            if (next_col < board_width) {
-                const auto& adjacent_piece = current_board_state[current_row][next_col];
-                
-                const bool forms_beam_sequence = !adjacent_piece.isEmpty() && 
-                                                 adjacent_piece.player == evaluating_player && 
-                                                 adjacent_piece.side == FACE::RIVER && 
-                                                 adjacent_piece.orientation == ORIENTATION::HORIZONTAL;
-                
-                if (forms_beam_sequence) {
-                    ++statistics_accumulator.run2plus;
-                }
-            }
-
-            ++current_col;
-        }
-        ++current_row;
-    }
-    
-    return statistics_accumulator;
-}
-
 // ---- IMPLEMENTATION OF TacticalEvaluator ----
 
 TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_weight) 
@@ -1484,51 +1333,6 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
             }
         }
     }
-    // --- [NEW] Vertical Feeder Logic ---
-    const double FEED_CLEAR_WEIGHT = 26.0;    // <- NEEDS TUNING
-    const double FEED_ONE_BLOCK_WEIGHT = 10.0;    // <- NEEDS TUNING
-    const double FEED_BLOCKED_WEIGHT = -8.0;     // <- NEEDS TUNING
-    std::array<int, 3> my_feeders = river_manager->count_vertical_feeder_obstacles(board, player, rows, cols);
-    std::array<int, 3> opp_feeders = river_manager->count_vertical_feeder_obstacles(board, opponent(player), rows, cols);
-    double feeder_term = 
-        ((double)my_feeders[0] - (double)opp_feeders[0]) * FEED_CLEAR_WEIGHT +
-        ((double)my_feeders[1] - (double)opp_feeders[1]) * FEED_ONE_BLOCK_WEIGHT +
-        ((double)my_feeders[2] - (double)opp_feeders[2]) * FEED_BLOCKED_WEIGHT;
-    // --- End of feeder logic ---
-
-    // --- [NEW] Horizontal "Beam" Logic --- Good blocking features from NEEDS TUNING
-    const double BEAM_TOTAL_WEIGHT = 28.0;
-    const double BEAM_NEAR_EDGES_WEIGHT = 85.0;
-    const double BEAM_RUN2_WEIGHT = 55.0;
-
-    BeamStats my_beams = river_manager->calculate_beam_statistics(board, player, rows, cols);
-    BeamStats opp_beams = river_manager->calculate_beam_statistics(board, opponent(player), rows, cols);
-
-    double beam_term =
-        ((double)my_beams.total - (double)opp_beams.total) * BEAM_TOTAL_WEIGHT +
-        ((double)my_beams.near_band_edges - (double)opp_beams.near_band_edges) * BEAM_NEAR_EDGES_WEIGHT +
-        ((double)my_beams.run2plus - (double)opp_beams.run2plus) * BEAM_RUN2_WEIGHT;
-    // --- End of new logic ---
-    // --- [NEW] Distance Histogram ("Stage") Logic ---
-    // This REPLACES the old eval_front_piece
-    const double BUCKET1_WEIGHT = 9.0;
-    const double BUCKET2_WEIGHT = 8.0;
-    const double BUCKET3_WEIGHT = 6.0;
-    const double BUCKET4_WEIGHT = 4.0;
-    // Note: We only score buckets 1-4, matching Hilaan's code.
-    // Bucket 0 is "in scoring area" (handled by win checks)
-    // Buckets 5+ are "too far" to be weighted heavily.
-
-    std::array<int, 9> my_hist = attack_manager->get_distance_histogram(board, player, rows, cols, score_cols);
-    std::array<int, 9> opp_hist = attack_manager->get_distance_histogram(board, opponent(player), rows, cols, score_cols);
-    
-    // This score is a differential. We *reward* having more pieces in
-    // close-proximity buckets (1-4) than the opponent.
-    double stage_term =
-        ((double)my_hist[1] - (double)opp_hist[1]) * BUCKET1_WEIGHT +
-        ((double)my_hist[2] - (double)opp_hist[2]) * BUCKET2_WEIGHT +
-        ((double)my_hist[3] - (double)opp_hist[3]) * BUCKET3_WEIGHT +
-        ((double)my_hist[4] - (double)opp_hist[4]) * BUCKET4_WEIGHT;
     // --- End of new logic ---
     // return static_cast<int>(
     //     attack_weight * attack_manager->eval_front_piece(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
@@ -1887,6 +1691,7 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     if (current_player_time > 60.0) { max_search_depth = 4; time_allowance = 3.0; }
     else if (current_player_time > 30.0) { max_search_depth = 3; time_allowance = 2.0; }
     else { max_search_depth = 2; time_allowance = 1.0; }
+
     Move best_action;
     
     std::cerr << "\n========== MOVE SELECTION START ==========\n";
