@@ -1669,31 +1669,89 @@ int SearchManager::get_piece_index(const Piece& piece) const {
         return 6; // Vertical
     }
 }
-
-uint64_t SearchManager::compute_hash(const CellMap& board, OWNER player, int rows, int cols) const {
+uint64_t SearchManager::compute_board_hash(const CellMap& board, int rows, int cols) const {
     uint64_t hash = 0;
     for (int y = 0; y < rows; ++y) {
         for (int x = 0; x < cols; ++x) {
             hash ^= zobrist_table[y][x][get_piece_index(board[y][x])];
         }
     }
+    return hash;
+}
+uint64_t SearchManager::compute_state_hash(const CellMap& board, OWNER player, int rows, int cols) const {
+    uint64_t hash = compute_board_hash(board, rows, cols);
     if (player == agent.opp_side_) {
         hash ^= zobrist_turn_key;
     }
     return hash;
 }
+// return true if opponent has a legal move (from next_board) that makes the board equal to original board
+bool SearchManager::opponent_can_revert_to(const CellMap& original_board, const Move& candidate_move, OWNER opponent, int rows, int cols, const std::vector<int>& score_cols) const
+{
+    // simulate our candidate move
+    CellMap next_board = BoardSimulator::get_next_board_state(original_board, candidate_move);
 
-Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, const std::set<uint64_t>& position_history) {
+    // compute original board-only hash once
+    const uint64_t orig_hash = compute_board_hash(original_board, rows, cols);
+
+    // enumerate opponent's legal moves on next_board
+    auto opp_moves = MoveGenerator::calculate_possible_actions(next_board, opponent, rows, cols, score_cols);
+
+    for (const auto &om : opp_moves) {
+        CellMap opp_board = BoardSimulator::get_next_board_state(next_board, om);
+        if (compute_board_hash(opp_board, rows, cols) == orig_hash) {
+            // opponent can revert us in one reply
+            return true;
+        }
+    }
+    return false;
+}
+
+Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time) {
     const auto start_time = std::chrono::steady_clock::now();
     double time_allowance = std::min(1.5,current_player_time * 0.85);
     const OWNER opponent_player = agent.opp_side_; 
+
     int max_search_depth = 3;
     if (current_player_time > 60.0) { max_search_depth = 4; time_allowance = 3.0; }
     else if (current_player_time > 30.0) { max_search_depth = 3; time_allowance = 2.0; }
     else { max_search_depth = 2; time_allowance = 1.0; }
+    if(rows >= 17) { 
+        if (current_player_time > 90.0) { max_search_depth = 4; time_allowance = 3.0; }
+        else if (current_player_time > 30.0) { max_search_depth = 3; time_allowance = 2.0; }
+        else { max_search_depth = 2; time_allowance = 1.0; } 
+    }
+    else if(rows >= 15) { 
+        if (current_player_time > 60.0) { max_search_depth = 4; time_allowance = 3.0; }
+        else if (current_player_time > 30.0) { max_search_depth = 3; time_allowance = 2.0; }
+        else { max_search_depth = 2; time_allowance = 1.0; }
+    }
+    if(current_player_time < 4.0) {
+        max_search_depth = 1;
+    }
 
     Move best_action;
-    
+    // --- Simple repetition detection (board-only, per player) ---
+    static std::deque<uint64_t> recent_board_hashes; // persists across calls for this agent
+    const uint64_t board_only_hash = compute_board_hash(board, rows, cols);
+
+    // push current board hash
+    recent_board_hashes.push_back(board_only_hash);
+    // keep only last 3
+    if (recent_board_hashes.size() > 3) {
+        recent_board_hashes.pop_front();
+    }
+
+    // detect same board on 3 consecutive turns for THIS player
+    bool repetition_detected = false;
+    if (recent_board_hashes.size() == 3 &&
+        recent_board_hashes[0] == recent_board_hashes[1] &&
+        recent_board_hashes[1] == recent_board_hashes[2]) {
+        repetition_detected = true;
+        std::cerr << "[STALEMATE] Same board on 3 consecutive turns for this player."
+                << " Disabling auto-defense / greedy shortcuts this turn.\n";
+        recent_board_hashes.clear(); // avoid immediate re-trigger
+    }
     std::cerr << "\n========== MOVE SELECTION START ==========\n";
     std::cerr << "Player: " << (agent.side_ == OWNER::CIRCLE ? "CIRCLE" : "SQUARE") << "\n";
     std::cerr << "Time allowance: " << time_allowance << "s\n";
@@ -1701,13 +1759,14 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     // 1. ---- IMMEDIATE SCORING MOVE CHECK ----
     // Check if we have a one-move score available
     Move immediate_score = find_one_move_score(board, agent.side_, rows, cols, score_cols);
-    if (immediate_score.action != "none") {
+    if (!repetition_detected && immediate_score.action != "none") {
         std::cerr << "✓ IMMEDIATE SCORING MOVE FOUND!\n";
         std::cerr << "  Action: " << immediate_score.action 
-                  << " From: [" << immediate_score.from[0] << "," << immediate_score.from[1] << "]"
-                  << " To: [" << immediate_score.to[0] << "," << immediate_score.to[1] << "]\n";
+                    << " From: [" << immediate_score.from[0] << "," << immediate_score.from[1] << "]"
+                    << " To: [" << immediate_score.to[0] << "," << immediate_score.to[1] << "]\n";
         std::cerr << "========================================\n\n";
-        return immediate_score;
+        return immediate_score; // Correctly placed inside else
+
     }
     
     // 1.5 ---- THREAT DETECTION & BLOCKING ----
@@ -1727,15 +1786,25 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
         
         Move blocking_move = construct_blocking_action(board, single_move_defense, agent.side_, opponent_player, rows, cols, score_cols);
         if (blocking_move.action != "none") {
-            std::cerr << "✓ BLOCKING MOVE FOUND!\n";
-            std::cerr << "  Action: " << blocking_move.action 
-                      << " From: [" << blocking_move.from[0] << "," << blocking_move.from[1] << "]"
-                      << " To: [" << blocking_move.to[0] << "," << blocking_move.to[1] << "]\n";
-            if (!blocking_move.pushed_to.empty()) {
-                std::cerr << "  Pushed to: [" << blocking_move.pushed_to[0] << "," << blocking_move.pushed_to[1] << "]\n";
+            if(!repetition_detected) {
+                if (opponent_can_revert_to(board, blocking_move, opponent_player, rows, cols, score_cols)) {
+                    std::cerr << "[REVERSAL] Blocking move would be immediately reverted by opponent. Skipping auto-return.\n";
+                    // optionally: remember blocking_move as a candidate (best_action = blocking_move;), but do not return.
+                } else {
+                    std::cerr << "✓ BLOCKING MOVE FOUND!\n";
+                    std::cerr << "  Action: " << blocking_move.action 
+                                << " From: [" << blocking_move.from[0] << "," << blocking_move.from[1] << "]"
+                                << " To: [" << blocking_move.to[0] << "," << blocking_move.to[1] << "]\n";
+                    if (!blocking_move.pushed_to.empty()) {
+                        std::cerr << "  Pushed to: [" << blocking_move.pushed_to[0] << "," << blocking_move.pushed_to[1] << "]\n";
+                    }
+                    std::cerr << "========================================\n\n";
+                    return blocking_move; // Correctly placed inside else
+                }
+            } else {
+                std::cerr << "⚠ STALEMATE, skipping auto-defense this turn.\n";
             }
-            std::cerr << "========================================\n\n";
-            return blocking_move;
+            
         } else {
             std::cerr << "⚠ WARNING: One-move threat detected but no blocking move found!\n";
         }
@@ -1752,11 +1821,15 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
         
         Move preventive_move = construct_blocking_action(board, dual_move_defense, agent.side_, opponent_player, rows, cols, score_cols);
         if (preventive_move.action != "none") {
+            CellMap next_board = BoardSimulator::get_next_board_state(board, preventive_move);
+            uint64_t next_hash = compute_state_hash(next_board, opponent_player, rows, cols);
+
             std::cerr << "✓ PREVENTIVE BLOCKING MOVE FOUND!\n";
             std::cerr << "  Action: " << preventive_move.action 
-                      << " From: [" << preventive_move.from[0] << "," << preventive_move.from[1] << "]"
-                      << " To: [" << preventive_move.to[0] << "," << preventive_move.to[1] << "]\n";
+                        << " From: [" << preventive_move.from[0] << "," << preventive_move.from[1] << "]"
+                        << " To: [" << preventive_move.to[0] << "," << preventive_move.to[1] << "]\n";
             std::cerr << "  (Prioritizing immediate defense over this)\n";
+
         } else {
             std::cerr << "⚠ WARNING: Two-move threat detected but no blocking move found.\n";
         }
@@ -1768,14 +1841,15 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     // Check if we need to rearrange stones in our scoring row to make room for incoming stones
     std::cerr << "\n--- SCORING AREA REARRANGEMENT ---\n";
     Move rearrangement_move = optimize_zone_layout(board, agent.side_, opponent_player, rows, cols, score_cols);
-    if (rearrangement_move.action != "none") {
-        std::cerr << "✓ REARRANGEMENT MOVE FOUND!\n";
-        std::cerr << "  Moving stone within scoring row to make room for incoming piece\n";
-        std::cerr << "  Action: " << rearrangement_move.action 
-                  << " From: [" << rearrangement_move.from[0] << "," << rearrangement_move.from[1] << "]"
-                  << " To: [" << rearrangement_move.to[0] << "," << rearrangement_move.to[1] << "]\n";
-        std::cerr << "========================================\n\n";
-        return rearrangement_move;
+    if (!repetition_detected && rearrangement_move.action != "none") {
+            std::cerr << "✓ REARRANGEMENT MOVE FOUND!\n";
+            std::cerr << "  Moving stone within scoring row to make room for incoming piece\n";
+            std::cerr << "  Action: " << rearrangement_move.action 
+                      << " From: [" << rearrangement_move.from[0] << "," << rearrangement_move.from[1] << "]"
+                      << " To: [" << rearrangement_move.to[0] << "," << rearrangement_move.to[1] << "]\n";
+            std::cerr << "========================================\n\n";
+            return rearrangement_move; // Correctly placed inside else
+
     } else {
         std::cerr << "No rearrangement needed.\n";
     }
@@ -1836,20 +1910,33 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     
     // Log top 10 greedy moves
     int greedy_count = std::min(10, static_cast<int>(greedy_moves.size()));
-    if (greedy_count > 0) {
-        std::cerr << "Top " << greedy_count << " greedy moves (immediate score gains):\n";
+    if (!repetition_detected && greedy_count > 0) {
+        Move chosen = greedy_moves[0].move;
+        int chosen_index = 0;
         for (int i = 0; i < greedy_count; ++i) {
-            const auto& sm = greedy_moves[i];
-            std::cerr << "  " << (i+1) << ". [" << sm.move.action << "] "
-                      << "From: [" << sm.move.from[0] << "," << sm.move.from[1] << "] "
-                      << "To: [" << sm.move.to[0] << "," << sm.move.to[1] << "] "
-                      << "Score Gain: +" << static_cast<int>(sm.score) << "\n";
+            if (!opponent_can_revert_to(board, greedy_moves[i].move, opponent_player, rows, cols, score_cols)) {
+                chosen = greedy_moves[i].move;
+                chosen_index = i;
+                break;
+            }
         }
-        
-        // Take the best greedy move immediately
-        std::cerr << "✓ GREEDY MOVE SELECTED (best score gain)\n";
-        std::cerr << "========================================\n\n";
-        return greedy_moves[0].move;
+        if (opponent_can_revert_to(board, chosen, opponent_player, rows, cols, score_cols)) {
+            std::cerr << "[REVERSAL] All top greedy moves allow immediate opponent reversion. Falling back to full search.\n";
+            // skip returning greedy and fall through to minimax
+        } else {
+            std::cerr << "Top " << greedy_count << " greedy moves (immediate score gains):\n";
+            for (int i = 0; i < greedy_count; ++i) {
+                const auto& sm = greedy_moves[i];
+                std::cerr << "  " << (i+1) << ". [" << sm.move.action << "] "
+                        << "From: [" << sm.move.from[0] << "," << sm.move.from[1] << "] "
+                        << "To: [" << sm.move.to[0] << "," << sm.move.to[1] << "] "
+                        << "Score Gain: +" << static_cast<int>(sm.score) << "\n";
+            }
+            // Take the best greedy move immediately
+            std::cerr << "✓ GREEDY MOVE SELECTED (best score gain)\n";
+            std::cerr << "========================================\n\n";
+            return greedy_moves[0].move;
+        }
     } else {
         std::cerr << "No immediate score-gaining moves found.\n";
     }
@@ -1886,7 +1973,7 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
         
         for (const auto& move : legal_moves) {
             CellMap next_board = BoardSimulator::get_next_board_state(board, move);
-            double move_score = alpha_beta_search(next_board, depth - 1, top_score, std::numeric_limits<double>::infinity(), opponent_player, rows, cols, score_cols, position_history);
+            double move_score = alpha_beta_search(next_board, depth - 1, top_score, std::numeric_limits<double>::infinity(), opponent_player, rows, cols, score_cols);
             evaluated_moves.emplace_back(move, move_score);
             
             if (move_score > top_score) {
@@ -1927,27 +2014,119 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
                       << "Score: " << std::fixed << std::setprecision(2) << top_score << "\n";
         }
     }
-    
+
+        // --- STALEMATE DETECTION & BREAKER (4-ply repetition detection) ---
+    // Detect exactly: "board configuration remains same after 2 moves from each player for 3 consecutive instances"
+    // i.e., board(t) == board(t-4) == board(t-8)
+    {
+        static std::deque<uint64_t> recent_board_hashes; // board-only history (ignores side-to-move)
+        // Keep modest history (we only need 9 entries to check 3 instances spaced by 4)
+        constexpr size_t MAX_HISTORY = 16;
+
+        // push current board-only hash
+        uint64_t board_only_hash = compute_board_hash(board, rows, cols);
+        recent_board_hashes.push_back(board_only_hash);
+        if (recent_board_hashes.size() > MAX_HISTORY) recent_board_hashes.pop_front();
+
+        // We need at least 9 entries so indices (n-1),(n-5),(n-9) are valid:
+        // e.g. n = 9 -> indices 8,4,0
+        if (recent_board_hashes.size() >= 9) {
+            size_t n = recent_board_hashes.size();
+            uint64_t h0 = recent_board_hashes[n - 1];
+            uint64_t h1 = recent_board_hashes[n - 5];
+            uint64_t h2 = recent_board_hashes[n - 9];
+
+            if (h0 == h1 && h0 == h2) {
+                std::cerr << "[STALEMATE] Detected 4-ply repetition (board == board-4 == board-8). Invoking breaker: selecting second-best evaluated move if available.\n";
+
+                bool breaker_applied = false;
+
+                // evaluated_moves was populated by the last search; try to use it (it is sorted descending)
+                if (!evaluated_moves.empty()) {
+                    // ensure evaluated_moves is sorted descending by score (it is sorted earlier in code)
+                    if (evaluated_moves.size() >= 2) {
+                        best_action = evaluated_moves[1].move; // second-best
+                        std::cerr << "[STALEMATE] Selected second-best evaluated move.\n";
+                        breaker_applied = true;
+                    } else {
+                        // Only one evaluated move — try to find a different legal move
+                        auto legal_moves_all = MoveGenerator::calculate_possible_actions(board, agent.side_, rows, cols, score_cols);
+                        for (const auto &lm : legal_moves_all) {
+                            if (!(lm.action == best_action.action && lm.from == best_action.from && lm.to == best_action.to && lm.pushed_to == best_action.pushed_to)) {
+                                best_action = lm;
+                                std::cerr << "[STALEMATE] Only one evaluated move earlier; selected alternate legal move.\n";
+                                breaker_applied = true;
+                                break;
+                            }
+                        }
+                    }
+                } else {
+                    // No evaluated_moves available (e.g. timeout very early). Use legal_moves collected earlier.
+                    if (legal_moves.size() >= 2) {
+                        // prefer a legal move different from current best_action (if best_action is default/none this picks legal_moves[1])
+                        if (legal_moves[0].action == best_action.action && legal_moves[0].from == best_action.from && legal_moves[0].to == best_action.to && legal_moves[0].pushed_to == best_action.pushed_to) {
+                            best_action = legal_moves[1];
+                        } else {
+                            best_action = legal_moves[0];
+                        }
+                        std::cerr << "[STALEMATE] No evaluated moves; picked alternate legal move as breaker.\n";
+                        breaker_applied = true;
+                    } else if (legal_moves.size() == 1) {
+                        best_action = legal_moves[0];
+                        std::cerr << "[STALEMATE] Only one legal move available; cannot find alternate.\n";
+                        breaker_applied = true;
+                    }
+                }
+
+                if (!breaker_applied) {
+                    std::cerr << "[STALEMATE] Breaker could not find an alternate move; keeping selected best_action.\n";
+                }
+
+                // clear history to avoid immediate re-detection / oscillation
+                recent_board_hashes.clear();
+            }
+        }
+    }
+    // --- end stalemate handling ---
+
     std::cerr << "\n========== FINAL SELECTION ==========\n";
     std::cerr << "Selected move: [" << best_action.action << "] "
               << "From: [" << best_action.from[0] << "," << best_action.from[1] << "] "
               << "To: [" << best_action.to[0] << "," << best_action.to[1] << "]\n";
     std::cerr << "=====================================\n\n";
-    
+    if (best_action.action != "none" && opponent_can_revert_to(board, best_action, opponent_player, rows, cols, score_cols)) {
+        // try to pick second-best evaluated move that doesn't revert
+        bool found = false;
+        for (const auto &em : evaluated_moves) {
+            if (em.move.action == best_action.action &&
+                em.move.from == best_action.from &&
+                em.move.to == best_action.to &&
+                em.move.pushed_to == best_action.pushed_to) {
+                continue; // skip the best that reverts
+            }
+            if (!opponent_can_revert_to(board, em.move, opponent_player, rows, cols, score_cols)) {
+                best_action = em.move;
+                found = true;
+                std::cerr << "[REVERSAL] Replaced reverting best move with alternate evaluated move.\n";
+                break;
+            }
+        }
+        if (!found) {
+            std::cerr << "[REVERSAL] No non-reverting evaluated move found; keeping best_action.\n";
+        }
+    }
     return best_action;
 }
 
-double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, double alpha, double beta, OWNER current_player, int rows, int cols, const std::vector<int>& score_cols, const std::set<uint64_t>& position_history) const {
+
+double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, double alpha, double beta, OWNER current_player, int rows, int cols, const std::vector<int>& score_cols) const {
     
     // ---- TT LOOKUP ----
     double original_alpha = alpha;
-    uint64_t hash = compute_hash(board_state, current_player, rows, cols);
-
-    if (position_history.count(hash)) {
-        return -1000000.0; // This is a repeated state, avoid it.
-    }
+    uint64_t tt_hash=compute_state_hash(board_state, current_player, rows, cols);
+    uint64_t board_hash = compute_board_hash(board_state, rows, cols);
     
-    auto it = transposition_table.find(hash);
+    auto it = transposition_table.find(tt_hash);
     if (it != transposition_table.end()) {
         const TTEntry& entry = it->second;
         if (entry.depth >= depth) { 
@@ -1973,7 +2152,7 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
         entry.score = score;
         entry.depth = depth; 
         entry.flag = TTFlag::EXACT;
-        transposition_table[hash] = entry;
+        transposition_table[tt_hash] = entry;
         
         return score;
     }
@@ -1986,7 +2165,7 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
         entry.score = score;
         entry.depth = depth;
         entry.flag = TTFlag::EXACT;
-        transposition_table[hash] = entry;
+        transposition_table[tt_hash] = entry;
         
         return score;
     }
@@ -2017,7 +2196,7 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
         double max_score = -std::numeric_limits<double>::infinity();
         for (const auto& move : possible_moves) {
             CellMap next_board = BoardSimulator::get_next_board_state(board_state, move);
-            double score = alpha_beta_search(next_board, depth - 1, alpha, beta, next_player, rows, cols, score_cols, position_history);
+            double score = alpha_beta_search(next_board, depth - 1, alpha, beta, next_player, rows, cols, score_cols);
             max_score = std::max(max_score, score);
             alpha = std::max(alpha, max_score);
             if (alpha >= beta) break;
@@ -2027,7 +2206,7 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
         double min_score = std::numeric_limits<double>::infinity();
         for (const auto& move : possible_moves) {
             CellMap next_board = BoardSimulator::get_next_board_state(board_state, move);
-            double score = alpha_beta_search(next_board, depth - 1, alpha, beta, next_player, rows, cols, score_cols, position_history);
+            double score = alpha_beta_search(next_board, depth - 1, alpha, beta, next_player, rows, cols, score_cols);
             min_score = std::min(min_score, score);
             beta = std::min(beta, min_score);
             if (beta <= alpha) break;
@@ -2045,7 +2224,7 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
     } else {
         entry.flag = TTFlag::EXACT;
     }
-    transposition_table[hash] = entry;
+    transposition_table[tt_hash] = entry;
 
     return score_to_store;
 }
@@ -2055,55 +2234,50 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
 StudentAgent::StudentAgent(std::string player_side) 
     : side_str_(std::move(player_side)), 
       prng(rd()), 
-      heuristic_evaluator(1.0, -2.3),
-      // ---- [NEWLY ADDED] ----
-      opening_book_index_(0),
-      opening_book_active_(true)
-      // ---- [END OF NEW] ----
+      heuristic_evaluator(1.0, -2.3)
 {
     side_ = playerFromStr(side_str_);
     opp_side_ = opponent(side_);
     
-    // ---- [NEWLY ADDED] ----
-    init_opening_book(); // Populate the opening moves
-    // ---- [END OF NEW] ----
+    recent_board_hashes_.clear();
+    stalemate_repeat_count_ = 0;
 }
 
 // ---- [NEWLY ADDED FUNCTION] ----
 // The hardcode is wrong, draw and check
-void StudentAgent::init_opening_book() {
-    // --- CIRCLE'S MOVES ---
-    std::vector<Move> circle_moves;
-    circle_moves.emplace_back("flip", std::vector<int>{6, 9}, std::vector<int>{6, 9}, std::vector<int>{}, "horizontal");
-    circle_moves.emplace_back("flip", std::vector<int>{7, 9}, std::vector<int>{7, 9}, std::vector<int>{}, "horizontal");
-    circle_moves.emplace_back("flip", std::vector<int>{8, 9}, std::vector<int>{8, 9}, std::vector<int>{}, "horizontal");
-    circle_moves.emplace_back("flip", std::vector<int>{5, 9}, std::vector<int>{5, 9}, std::vector<int>{}, "vertical");
-    circle_moves.emplace_back("flip", std::vector<int>{8, 8}, std::vector<int>{8, 8}, std::vector<int>{}, "vertical");
-    circle_moves.emplace_back("move", std::vector<int>{8, 8}, std::vector<int>{11, 9});
-    circle_moves.emplace_back("move", std::vector<int>{8, 9}, std::vector<int>{11, 0});
-    circle_moves.emplace_back("move", std::vector<int>{5, 9}, std::vector<int>{6, 0});
-    circle_moves.emplace_back("move", std::vector<int>{7, 9}, std::vector<int>{6, 2});
-    circle_moves.emplace_back("flip", std::vector<int>{4, 9}, std::vector<int>{4, 9}, std::vector<int>{}, "horizontal");
-    circle_moves.emplace_back("move", std::vector<int>{3, 9}, std::vector<int>{4, 2});
-    circle_moves.emplace_back("move", std::vector<int>{4, 8}, std::vector<int>{5, 2});
-    opening_book_moves_[OWNER::CIRCLE] = std::move(circle_moves);
+// void StudentAgent::init_opening_book() {
+//     // --- CIRCLE'S MOVES ---
+//     std::vector<Move> circle_moves;
+//     circle_moves.emplace_back("flip", std::vector<int>{6, 9}, std::vector<int>{6, 9}, std::vector<int>{}, "horizontal");
+//     circle_moves.emplace_back("flip", std::vector<int>{7, 9}, std::vector<int>{7, 9}, std::vector<int>{}, "horizontal");
+//     circle_moves.emplace_back("flip", std::vector<int>{8, 9}, std::vector<int>{8, 9}, std::vector<int>{}, "horizontal");
+//     circle_moves.emplace_back("flip", std::vector<int>{5, 9}, std::vector<int>{5, 9}, std::vector<int>{}, "vertical");
+//     circle_moves.emplace_back("flip", std::vector<int>{8, 8}, std::vector<int>{8, 8}, std::vector<int>{}, "vertical");
+//     circle_moves.emplace_back("move", std::vector<int>{8, 8}, std::vector<int>{11, 9});
+//     circle_moves.emplace_back("move", std::vector<int>{8, 9}, std::vector<int>{11, 0});
+//     circle_moves.emplace_back("move", std::vector<int>{5, 9}, std::vector<int>{6, 0});
+//     circle_moves.emplace_back("move", std::vector<int>{7, 9}, std::vector<int>{6, 2});
+//     circle_moves.emplace_back("flip", std::vector<int>{4, 9}, std::vector<int>{4, 9}, std::vector<int>{}, "horizontal");
+//     circle_moves.emplace_back("move", std::vector<int>{3, 9}, std::vector<int>{4, 2});
+//     circle_moves.emplace_back("move", std::vector<int>{4, 8}, std::vector<int>{5, 2});
+//     opening_book_moves_[OWNER::CIRCLE] = std::move(circle_moves);
 
-    // --- SQUARE'S MOVES ---
-    std::vector<Move> square_moves;
-    square_moves.emplace_back("flip", std::vector<int>{6, 3}, std::vector<int>{6, 3}, std::vector<int>{}, "horizontal");
-    square_moves.emplace_back("flip", std::vector<int>{7, 3}, std::vector<int>{7, 3}, std::vector<int>{}, "horizontal");
-    square_moves.emplace_back("flip", std::vector<int>{8, 3}, std::vector<int>{8, 3}, std::vector<int>{}, "horizontal");
-    square_moves.emplace_back("flip", std::vector<int>{5, 3}, std::vector<int>{5, 3}, std::vector<int>{}, "vertical");
-    square_moves.emplace_back("flip", std::vector<int>{8, 4}, std::vector<int>{8, 4}, std::vector<int>{}, "vertical");
-    square_moves.emplace_back("move", std::vector<int>{8, 4}, std::vector<int>{11, 3});
-    square_moves.emplace_back("move", std::vector<int>{8, 3}, std::vector<int>{11, 12});
-    square_moves.emplace_back("move", std::vector<int>{5, 3}, std::vector<int>{6, 12});
-    square_moves.emplace_back("move", std::vector<int>{7, 3}, std::vector<int>{6, 10});
-    square_moves.emplace_back("flip", std::vector<int>{4, 3}, std::vector<int>{4, 3}, std::vector<int>{}, "horizontal");
-    square_moves.emplace_back("move", std::vector<int>{3, 3}, std::vector<int>{4, 10});
-    square_moves.emplace_back("move", std::vector<int>{4, 4}, std::vector<int>{5, 10});
-    opening_book_moves_[OWNER::SQUARE] = std::move(square_moves);
-}
+//     // --- SQUARE'S MOVES ---
+//     std::vector<Move> square_moves;
+//     square_moves.emplace_back("flip", std::vector<int>{6, 3}, std::vector<int>{6, 3}, std::vector<int>{}, "horizontal");
+//     square_moves.emplace_back("flip", std::vector<int>{7, 3}, std::vector<int>{7, 3}, std::vector<int>{}, "horizontal");
+//     square_moves.emplace_back("flip", std::vector<int>{8, 3}, std::vector<int>{8, 3}, std::vector<int>{}, "horizontal");
+//     square_moves.emplace_back("flip", std::vector<int>{5, 3}, std::vector<int>{5, 3}, std::vector<int>{}, "vertical");
+//     square_moves.emplace_back("flip", std::vector<int>{8, 4}, std::vector<int>{8, 4}, std::vector<int>{}, "vertical");
+//     square_moves.emplace_back("move", std::vector<int>{8, 4}, std::vector<int>{11, 3});
+//     square_moves.emplace_back("move", std::vector<int>{8, 3}, std::vector<int>{11, 12});
+//     square_moves.emplace_back("move", std::vector<int>{5, 3}, std::vector<int>{6, 12});
+//     square_moves.emplace_back("move", std::vector<int>{7, 3}, std::vector<int>{6, 10});
+//     square_moves.emplace_back("flip", std::vector<int>{4, 3}, std::vector<int>{4, 3}, std::vector<int>{}, "horizontal");
+//     square_moves.emplace_back("move", std::vector<int>{3, 3}, std::vector<int>{4, 10});
+//     square_moves.emplace_back("move", std::vector<int>{4, 4}, std::vector<int>{5, 10});
+//     opening_book_moves_[OWNER::SQUARE] = std::move(square_moves);
+// }
 // ---- [END OF NEWLY ADDED FUNCTION] ----
 
 
@@ -2122,13 +2296,38 @@ static bool opening_move_equals(const Move &a, const Move &b) {
     return true;
 }
 
-bool StudentAgent::validate_opening_move(const CellMap& board, const Move& move, int rows, int cols, const std::vector<int>& score_cols) const {
-    // Use the full legal-move generator so we only accept moves that are truly legal in this position.
-    auto legal = MoveGenerator::calculate_possible_actions(board, side_, rows, cols, score_cols);
-    for (const auto &lm : legal) {
-        if (opening_move_equals(lm, move)) return true;
+Move StudentAgent::select_stalemate_breaker(const SearchManager& search_mgr,
+                                            const CellMap& board,
+                                            int rows, int cols,
+                                            const std::vector<int>& score_cols,
+                                            const std::vector<Move>& legal_moves) const {
+    if (legal_moves.empty()) return Move{};
+
+    // prefer flips/rotates first (they often change board topology without pushing)
+    for (const auto &m : legal_moves) {
+        if (m.action == "flip" || m.action == "rotate") {
+            CellMap nb = BoardSimulator::get_next_board_state(board, m);
+            uint64_t nh = search_mgr.compute_board_hash(nb, rows, cols);
+            if (recent_board_hashes_.empty() || nh != recent_board_hashes_.back()) {
+                std::cerr << "[STALMATE_BREAKER] Choosing flip/rotate breaker\n";
+                return m;
+            }
+        }
     }
-    return false;
+
+    // next: prefer a push/move that results in a different board hash
+    for (const auto &m : legal_moves) {
+        CellMap nb = BoardSimulator::get_next_board_state(board, m);
+        uint64_t nh = search_mgr.compute_board_hash(nb, rows, cols);
+        if (recent_board_hashes_.empty() || nh != recent_board_hashes_.back()) {
+            std::cerr << "[STALMATE_BREAKER] Choosing move/push breaker\n";
+            return m;
+        }
+    }
+
+    // last resort: return the first legal move (nothing else changed)
+    std::cerr << "[STALMATE_BREAKER] No breaker move found (falling back)\n";
+    return legal_moves.front();
 }
 
 // ---- [END OF NEWLY ADDED FUNCTION] ----
@@ -2170,7 +2369,6 @@ Move StudentAgent::choose(const Board& py_board, int rows, int cols, const std::
     //         // Update position history: insert current position's hash (as before)
     //         SearchManager temp_search_manager(*this);
     //         uint64_t current_hash = temp_search_manager.compute_hash(board, side_, rows, cols);
-    //         position_history.insert(current_hash);
 
     //         return next_move;
     //     } else {
@@ -2184,11 +2382,44 @@ Move StudentAgent::choose(const Board& py_board, int rows, int cols, const std::
     
     SearchManager search_manager(*this);
 
-    uint64_t current_hash = search_manager.compute_hash(board, side_, rows, cols);
-    position_history.insert(current_hash);
+    // --- Stalemate detection: record board-only hash and detect repeating pattern ---
+    uint64_t board_hash = search_manager.compute_board_hash(board, rows, cols); // board configuration only
+    recent_board_hashes_.push_back(board_hash);
+    if (recent_board_hashes_.size() > RECENT_HISTORY_LIMIT) recent_board_hashes_.pop_front();
 
-    Move best_action = search_manager.find_best_move(board, rows, cols, score_cols, current_player_time, position_history);
-    
+    // Check "board repeats after 2 moves from each player" pattern:
+    // i.e. current board equals board two of our turns ago -> increment repeat counter
+    if (recent_board_hashes_.size() >= 3) {
+        size_t n = recent_board_hashes_.size();
+        if (recent_board_hashes_[n - 1] == recent_board_hashes_[n - 3]) {
+            ++stalemate_repeat_count_;
+            std::cerr << "[STALMATE] Repetition detected (count=" << stalemate_repeat_count_ << ")\n";
+        } else {
+            stalemate_repeat_count_ = 0;
+        }
+    }
+
+    // If stalemate pattern has repeated STALEMATE_THRESHOLD times, attempt to pick a breaker move now.
+    if (stalemate_repeat_count_ >= STALEMATE_THRESHOLD) {
+        std::cerr << "[STALMATE] Pattern reached threshold. Attempting to break cycle...\n";
+
+        auto legal_moves = MoveGenerator::calculate_possible_actions(board, side_, rows, cols, score_cols);
+        Move breaker = select_stalemate_breaker(search_manager, board, rows, cols, score_cols, legal_moves);
+        if (breaker.action != "none") {
+            // reset the detection state after we break the cycle
+            stalemate_repeat_count_ = 0;
+            recent_board_hashes_.clear();
+            std::cerr << "[STALMATE] Breaker move selected, returning immediately.\n";
+            return breaker;
+        } else {
+            std::cerr << "[STALMATE] Couldn't find breaker move, proceeding with normal search.\n";
+        }
+    }
+
+    // Hash includes player-to-move to distinguish positions (kept for anti-repetition uses)
+    uint64_t current_hash = search_manager.compute_state_hash(board, side_, rows, cols);
+
+    Move best_action = search_manager.find_best_move(board, rows, cols, score_cols, current_player_time);
     return best_action;
 }
 

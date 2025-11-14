@@ -27,7 +27,7 @@ namespace py = pybind11;
 #include <climits>
 #include <numeric>
 #include <cstdint>
-
+#include <deque>
 using Board = std::vector<std::vector<std::map<std::string, std::string>>>;
 
 // Use bit-packing for maximum efficiency (fits in single byte)
@@ -247,10 +247,12 @@ class StudentAgent; // Forward declaration
 class SearchManager {
 public:
     explicit SearchManager(const StudentAgent& agent_ref);
-    Move find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, const std::set<uint64_t>& position_history);
+    Move find_best_move(const CellMap& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time);
 
     int get_piece_index(const Piece& piece) const;
-    uint64_t compute_hash(const CellMap& board, OWNER player, int rows, int cols) const;
+    uint64_t compute_state_hash(const CellMap& board, OWNER player, int rows, int cols) const;
+    uint64_t compute_board_hash(const CellMap& board, int rows, int cols) const;
+    bool opponent_can_revert_to(const CellMap& original_board, const Move& candidate_move, OWNER opponent, int rows, int cols, const std::vector<int>& score_cols) const;
 
     struct ScoredMove {
         Move move;
@@ -260,7 +262,7 @@ public:
 
     const StudentAgent& agent;
 
-    double alpha_beta_search(const CellMap& board_state, int depth, double alpha, double beta, OWNER current_player, int rows, int cols, const std::vector<int>& score_cols, const std::set<uint64_t>& position_history) const;
+    double alpha_beta_search(const CellMap& board_state, int depth, double alpha, double beta, OWNER current_player, int rows, int cols, const std::vector<int>& score_cols) const;
 
     enum class TTFlag : uint8_t { EXACT, LOWER_BOUND, UPPER_BOUND };
     
@@ -298,23 +300,18 @@ private:
     std::random_device rd;
     std::mt19937 prng; 
     mutable TacticalEvaluator heuristic_evaluator;
-    std::set<uint64_t> position_history;
 
-    // ---- [UPDATED: OPENING BOOK LOGIC ADDED] ----
-    
-    std::map<OWNER, std::vector<Move>> opening_book_moves_;
-    
-    
-    int opening_book_index_;
-    
-    
-    bool opening_book_active_;
-    
-    void init_opening_book();
-    
-    bool validate_opening_move(const CellMap& board, const Move& move, int rows, int cols, const std::vector<int>& score_cols) const;
-    
-    // ---- [END OF UPDATE] ----
+    mutable std::deque<uint64_t> recent_board_hashes_;   // board-only hashes (no side-to-move)
+    mutable int stalemate_repeat_count_ = 0;             // consecutive repetition instances
+    static constexpr int STALEMATE_THRESHOLD = 3;        // require 3 consecutive repeats to trigger breaker
+    static constexpr size_t RECENT_HISTORY_LIMIT = 16;   // keep this many snapshots
+
+    // Try to select a move that breaks the repeating-board cycle. Returns Move{} if none found.
+    Move select_stalemate_breaker(const SearchManager& search_mgr,
+                                const CellMap& board,
+                                int rows, int cols,
+                                const std::vector<int>& score_cols,
+                                const std::vector<Move>& legal_moves) const;
 };
 
 #endif // STUDENT_AGENT_HPP
