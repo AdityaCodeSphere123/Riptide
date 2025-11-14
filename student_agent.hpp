@@ -95,6 +95,15 @@ constexpr bool within_board_limits(int x, int y, int rows, int cols) noexcept {
 
 using CellMap = std::vector<std::vector<Piece>>;
 
+// Defense information structure - reordered attributes for cache efficiency
+struct Defend {
+    bool is_direct_attack = false;  // true if direct move to score, false if via river
+    std::vector<std::pair<int, int>> river_route_nodes;
+    int target_col = -1;
+    int target_row = -1;
+    int river_access_col = -1;
+    int river_access_row = -1;
+};
 
 std::vector<std::pair<int, int>> get_opponent_scoring_coordinates(OWNER player, int rows, int cols, const std::vector<int>& score_cols);
 
