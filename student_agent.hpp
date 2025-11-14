@@ -111,12 +111,17 @@ class AttackManager {
 public:
     int evaluate_top_pieces_proximity(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const;
     std::array<int, 9> get_distance_histogram(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
+    int evaluate_rivers_ready_to_score(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
+    int evaluate_rivers_one_move_from_scoring(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const; // NEW METHOD
 };
 
 class DefenseManager {
 public:
     int penalty_for_blocked_score_zone(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
     int evaluate_opponent_doorstep_threat(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
+    int evaluate_river_network_scoring_threat(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
+    int penalty_for_idle_pieces_near_scoring(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const;
+    int penalty_for_stone_to_river_in_scoring_area(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const; // NEW METHOD
 };
 struct BeamStats {
     int total = 0;            // Total horizontal rivers in the "attacking" half
@@ -176,9 +181,6 @@ struct Move {
 class MoveGenerator {
 public:
     static std::vector<Move> calculate_possible_actions(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols);
-
-private:
-    static void get_actions_for_piece(const FastBoard& board, int x, int y, Player player, int rows, int cols, const std::vector<int>& score_cols, std::vector<Move>& moves_list);
     
     static std::vector<std::vector<int>> explore_river_network(
         const FastBoard& board, 
@@ -189,6 +191,9 @@ private:
         const std::vector<int>& score_cols,
         bool river_push = false
     );
+
+private:
+    static void get_actions_for_piece(const FastBoard& board, int x, int y, Player player, int rows, int cols, const std::vector<int>& score_cols, std::vector<Move>& moves_list);
     
     static std::vector<std::vector<int>> calculate_river_push_paths(
         const FastBoard& board, 

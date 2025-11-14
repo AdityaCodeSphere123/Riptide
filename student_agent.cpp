@@ -198,6 +198,72 @@ int DefenseManager::evaluate_opponent_doorstep_threat(const FastBoard& board, Pl
     
     return static_cast<int>(total_penalty);
 }
+
+// ---- [NEW] IMPLEMENTATION of River Network Scoring Threat ----
+int DefenseManager::evaluate_river_network_scoring_threat(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols) const {
+    const Player opponent_player = opponent(player);
+    const int opp_score_row = (opponent_player == Player::SQUARE) ? bottom_score_row(rows) : top_score_row();
+    
+    double total_penalty = 0.0;
+    const double RIVER_SCORING_THREAT_WEIGHT = -100000.0; // MASSIVE penalty for immediate river scoring threat
+    
+    // Check all opponent stones on the board
+    for (int y = 0; y < rows; ++y) {
+        for (int x = 0; x < cols; ++x) {
+            const auto& piece = board[y][x];
+            
+            // Only check opponent stones
+            if (piece.isEmpty() || piece.player != opponent_player || piece.side != Side::STONE) {
+                continue;
+            }
+            
+            // Check if there's a river adjacent to this stone
+            constexpr std::array<std::pair<int, int>, 4> DIRECTIONS = {{{0, 1}, {0, -1}, {1, 0}, {-1, 0}}};
+            for (const auto& [dx, dy] : DIRECTIONS) {
+                int river_x = x + dx;
+                int river_y = y + dy;
+                
+                if (!within_board_limits(river_x, river_y, rows, cols)) continue;
+                
+                const auto& adj_cell = board[river_y][river_x];
+                
+                // Found an adjacent river - check if it can flow to opponent's scoring area
+                if (!adj_cell.isEmpty() && adj_cell.side == Side::RIVER) {
+                    // Simulate river flow from this position
+                    auto flow_destinations = MoveGenerator::explore_river_network(
+                        board, river_x, river_y, x, y, opponent_player, rows, cols, score_cols, false
+                    );
+                    
+                    // Check if any destination is in the opponent's scoring area
+                    for (const auto& dest : flow_destinations) {
+                        int dest_x = dest[0];
+                        int dest_y = dest[1];
+                        
+                        // Is this destination in the opponent's scoring row?
+                        if (dest_y == opp_score_row) {
+                            // Is it in a scoring column?
+                            bool is_scoring_col = std::find(score_cols.begin(), score_cols.end(), dest_x) != score_cols.end();
+                            
+                            if (is_scoring_col) {
+                                // Check if the scoring cell is empty or occupied by our stone (can be pushed)
+                                const auto& score_cell = board[dest_y][dest_x];
+                                if (score_cell.isEmpty() || (score_cell.player == player && score_cell.side == Side::STONE)) {
+                                    // CRITICAL THREAT: Opponent can score via river network!
+                                    total_penalty += RIVER_SCORING_THREAT_WEIGHT;
+                                    goto next_stone; // Found threat from this stone, check next stone
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            next_stone:;
+        }
+    }
+    
+    return static_cast<int>(total_penalty);
+}
+
 // ---- IMPLEMENTATION OF RiverNetworkManager ----
 std::array<int, 3> RiverNetworkManager::count_vertical_feeder_obstacles(const FastBoard& board, Player player, int rows, int cols) const {
     std::array<int, 3> cnt{0, 0, 0};
@@ -242,6 +308,8 @@ std::array<int, 3> RiverNetworkManager::count_vertical_feeder_obstacles(const Fa
     }
     return cnt;
 }
+
+
 int RiverNetworkManager::evaluate_river_system_potential(const FastBoard& board, Player player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const {
     int friendly_score_component = 0;
     int opponent_score_component = 0;
@@ -500,6 +568,7 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
                 + river_manager->evaluate_river_system_potential(board, player, rows, cols, score_cols, friendly_component_weight, opponent_component_weight) 
                 + defense_manager->penalty_for_blocked_score_zone(board, player, rows, cols, score_cols)
                 + defense_manager->evaluate_opponent_doorstep_threat(board, player, rows, cols, score_cols)
+                + defense_manager->evaluate_river_network_scoring_threat(board, player, rows, cols, score_cols)
                 // + feeder_term      <- NEEDS TUNING
                 // + beam_term        <- NEEDS TUNING very good blocking features set weights optimally
             );
