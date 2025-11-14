@@ -26,7 +26,7 @@ namespace py = pybind11;
 #include <climits>
 #include <numeric>
 #include <cstdint>
-
+namespace xyz{
 // ---- PYBIND BOARD TYPE [AUTOGRADER COMPATIBLE] ----
 // This is the "slow" board representation provided by the Python environment.
 // We only use this type for the main "choose" function signature.
@@ -443,7 +443,7 @@ TacticalEvaluator::TacticalEvaluator(double friendly_weight, double opponent_wei
 
     // Dynamic weights based on board size
     double attack_weight = 10.0;
-    double river_weight = 1.0;
+    double river_weight = 2.0;
 
     if (rows >= 17) { // Large board
         attack_weight = 5.0; // Proximity is less important
@@ -479,8 +479,7 @@ struct Move {
         : action(std::move(act)), from(std::move(f)), to(std::move(t)), pushed_to(std::move(pt)),
           orientation(orient.empty() ? std::nullopt : std::make_optional(std::move(orient))) {}
 };
-
-// ---- MoveGenerator Class (Refactored) ----
+// ---- MoveGenerator Class (Refactored & CORRECTED) ----
 class MoveGenerator {
 public:
     // Main function to get all possible moves for a player using a fast, single-pass approach.
@@ -503,15 +502,64 @@ private:
     // Generates all possible actions for a single piece at a given coordinate.
     static void get_actions_for_piece(const FastBoard& board, int x, int y, Player player, int rows, int cols, const std::vector<int>& score_cols, std::vector<Move>& moves_list) {
         const auto& piece = board[y][x];
+        
         // Transformation moves (flip/rotate)
-        // Refactored
         if (piece.side == Side::STONE) {
-            // We still create string-based moves for the autograder
-            moves_list.emplace_back("flip", std::vector<int>{x, y}, std::vector<int>{x, y}, std::vector<int>{}, "horizontal");
-            moves_list.emplace_back("flip", std::vector<int>{x, y}, std::vector<int>{x, y}, std::vector<int>{}, "vertical");
+            // --- FIX: Validate stone-to-river flips ---
+            // Check horizontal flip
+            FastBoard temp_board_h = board;
+            temp_board_h[y][x].side = Side::RIVER;
+            temp_board_h[y][x].orientation = Orientation::HORIZONTAL;
+            // A flip's flow check treats the piece's own square as the "mover"
+            auto flow_h = explore_river_network(temp_board_h, x, y, x, y, player, rows, cols, score_cols, false);
+            bool safe_h = true;
+            for (const auto& dest : flow_h) {
+                if (rival_score_area(dest[0], dest[1], player, rows, cols, score_cols)) {
+                    safe_h = false;
+                    break;
+                }
+            }
+            if (safe_h) {
+                moves_list.emplace_back("flip", std::vector<int>{x, y}, std::vector<int>{x, y}, std::vector<int>{}, "horizontal");
+            }
+
+            // Check vertical flip
+            FastBoard temp_board_v = board;
+            temp_board_v[y][x].side = Side::RIVER;
+            temp_board_v[y][x].orientation = Orientation::VERTICAL;
+            auto flow_v = explore_river_network(temp_board_v, x, y, x, y, player, rows, cols, score_cols, false);
+            bool safe_v = true;
+            for (const auto& dest : flow_v) {
+                if (rival_score_area(dest[0], dest[1], player, rows, cols, score_cols)) {
+                    safe_v = false;
+                    break;
+                }
+            }
+            if (safe_v) {
+                moves_list.emplace_back("flip", std::vector<int>{x, y}, std::vector<int>{x, y}, std::vector<int>{}, "vertical");
+            }
+            // --- END FIX ---
+
         } else { // River
+            // Flip river->stone is always valid
             moves_list.emplace_back("flip", std::vector<int>{x, y}, std::vector<int>{x, y});
-            moves_list.emplace_back("rotate", std::vector<int>{x, y}, std::vector<int>{x, y});
+
+            // --- FIX: Validate river rotations ---
+            Orientation new_orientation = (piece.orientation == Orientation::HORIZONTAL) ? Orientation::VERTICAL : Orientation::HORIZONTAL;
+            FastBoard temp_board_r = board;
+            temp_board_r[y][x].orientation = new_orientation;
+            auto flow_r = explore_river_network(temp_board_r, x, y, x, y, player, rows, cols, score_cols, false);
+            bool safe_r = true;
+            for (const auto& dest : flow_r) {
+                if (rival_score_area(dest[0], dest[1], player, rows, cols, score_cols)) {
+                    safe_r = false;
+                    break;
+                }
+            }
+            if (safe_r) {
+                moves_list.emplace_back("rotate", std::vector<int>{x, y}, std::vector<int>{x, y});
+            }
+            // --- END FIX ---
         }
 
         // Displacement moves (move/push)
@@ -520,60 +568,93 @@ private:
             int next_x = x + dx;
             int next_y = y + dy;
 
+            // This check is correct: cannot move directly into an opponent's score cell
             if (!within_board_limits(next_x, next_y, rows, cols) || rival_score_area(next_x, next_y, player, rows, cols, score_cols)) continue;
 
             const auto& target_cell = board[next_y][next_x];
-            // Refactored
+            
             if (target_cell.isEmpty()) {
                 moves_list.emplace_back("move", std::vector<int>{x, y}, std::vector<int>{next_x, next_y});
+            
             } else if (target_cell.side == Side::RIVER) {
-                auto flow_dests = explore_river_network(board, next_x, next_y, x, y, player, rows, cols, score_cols);
+                // Call with river_push=false
+                auto flow_dests = explore_river_network(board, next_x, next_y, x, y, player, rows, cols, score_cols, false);
                 for (const auto& dest : flow_dests) {
                     moves_list.emplace_back("move", std::vector<int>{x, y}, dest);
                 }
+            
             } else if (target_cell.side == Side::STONE) { // Pushing a stone
                 if (piece.side == Side::STONE) { // Stone-on-Stone push
                     int push_dest_x = next_x + dx;
                     int push_dest_y = next_y + dy;
-                    Player target_owner = target_cell.player; // Refactored
-                    if (within_board_limits(push_dest_x, push_dest_y, rows, cols) && board[push_dest_y][push_dest_x].isEmpty() &&
+                    Player target_owner = target_cell.player;
+                    // This check is correct: check destination against the pushed piece's (target_owner) opponent's score area
+                    if (within_board_limits(push_dest_x, push_dest_y, rows, cols) && 
+                        board[push_dest_y][push_dest_x].isEmpty() &&
                         !rival_score_area(push_dest_x, push_dest_y, target_owner, rows, cols, score_cols)) {
                         moves_list.emplace_back("push", std::vector<int>{x, y}, std::vector<int>{next_x, next_y}, std::vector<int>{push_dest_x, push_dest_y});
                     }
                 } else { // River-on-Stone push
+                    // --- FIX: Use correct river_push logic ---
+                    // This calls calculate_river_push_paths, which now correctly
+                    // wraps explore_river_network with river_push=true
                     auto push_dests = calculate_river_push_paths(board, x, y, next_x, next_y, target_cell.player, rows, cols, score_cols);
                     for (const auto& dest : push_dests) {
                         moves_list.emplace_back("push", std::vector<int>{x, y}, std::vector<int>{next_x, next_y}, dest);
                     }
+                    // --- END FIX ---
                 }
             }
         }
     }
 
-static std::vector<std::vector<int>> explore_river_network(const FastBoard& board, int start_rx, int start_ry, int moving_sx, int moving_sy, Player player, int rows, int cols, const std::vector<int>& score_cols) {
-        // ---- OPTIMIZATION: Use flat vectors and avoid std::set ----
+    /**
+     * @brief [CORRECTED] Simulates river flow, matching python's get_river_flow_destinations.
+     *
+     * @param board The current board state.
+     * @param start_rx X-coordinate of the river piece to start flow from.
+     * @param start_ry Y-coordinate of the river piece to start flow from.
+     * @param moving_sx X-coordinate of the original mover's square (to flow through).
+     * @param moving_sy Y-coordinate of the original mover's square (to flow through).
+     * @param player The player for whom we check rival_score_area.
+     * @param river_push [NEW] Flag to simulate a river-on-stone push.
+     * @return List of [x,y] destination coordinates.
+     */
+    static std::vector<std::vector<int>> explore_river_network(
+        const FastBoard& board, 
+        int start_rx, int start_ry, 
+        int moving_sx, int moving_sy, 
+        Player player, 
+        int rows, int cols, 
+        const std::vector<int>& score_cols,
+        bool river_push = false // NEW PARAMETER
+    ) {
         std::vector<std::vector<int>> result;
-        result.reserve(32); // Pre-allocate reasonable space
-
-        // Flat 1D vector for visiting river tiles. One allocation.
+        result.reserve(32); 
         std::vector<bool> visited_river(rows * cols, false);
-        // Flat 1D vector for de-duplicating empty destination tiles.
         std::vector<bool> visited_dest(rows * cols, false);
-
         std::queue<std::pair<int, int>> to_visit;
-        // ---- END OPTIMIZATION ----
         
         to_visit.push({start_rx, start_ry});
-        visited_river[start_ry * cols + start_rx] = true; // Use 1D indexing
+        visited_river[start_ry * cols + start_rx] = true;
 
         while (!to_visit.empty()) {
             auto [x, y] = to_visit.front();
             to_visit.pop();
-            const auto& cell = board[y][x];
-            // Refactored
-            if (cell.isEmpty() || cell.side != Side::RIVER) continue;
+            
+            // --- FIX: Implement river_push=True logic ---
+            // Get the piece that dictates flow direction
+            Piece cell = board[y][x]; 
+            if (river_push && x == start_rx && y == start_ry) {
+                // This is a river-on-stone push. The "river" we start on is
+                // actually the stone, but it flows as if it were the PUSHER.
+                // The pusher is at (moving_sx, moving_sy).
+                cell = board[moving_sy][moving_sx];
+            }
+            // --- END FIX ---
 
-            // Refactored
+            // Use the determined 'cell' for orientation, not board[y][x]
+            if (cell.isEmpty() || cell.side != Side::RIVER) continue;
             const bool is_horizontal = (cell.orientation == Orientation::HORIZONTAL);
             const auto& directions = is_horizontal ? std::array<std::pair<int, int>, 2>{{{1, 0}, {-1, 0}}} : std::array<std::pair<int, int>, 2>{{{0, 1}, {0, -1}}};
 
@@ -581,49 +662,79 @@ static std::vector<std::vector<int>> explore_river_network(const FastBoard& boar
                 int nx = x + dx;
                 int ny = y + dy;
                 while (within_board_limits(nx, ny, rows, cols)) {
+                    // Stop flow if it hits an opponent's score cell
                     if (rival_score_area(nx, ny, player, rows, cols, score_cols)) break;
+                    
+                    // Allow flow through the mover's original square
                     if (nx == moving_sx && ny == moving_sy) {
                         nx += dx; ny += dy; continue;
                     }
+                    
                     const auto& next_cell = board[ny][nx];
-                    // ---- OPTIMIZATION: Use 1D index ----
                     const int flat_idx = ny * cols + nx;
                     
-                    // Refactored
                     if (next_cell.isEmpty()) {
-                        // ---- OPTIMIZATION: Check flat destination vector ----
+                        // This is a valid destination.
                         if (!visited_dest[flat_idx]) {
                             result.push_back({nx, ny});
                             visited_dest[flat_idx] = true;
                         }
-                        // ---- END OPTIMIZATION ----
                     } else if (next_cell.side == Side::RIVER) {
-                        // ---- OPTIMIZATION: Check flat river vector ----
+                        // Found another river, add to queue and stop this path
                         if (!visited_river[flat_idx]) {
                             to_visit.push({nx, ny});
                             visited_river[flat_idx] = true;
                         }
-                        // ---- END OPTIMIZATION ----
-                        break;
+                        break; 
                     } else { // Stone
+                        // Flow is blocked by a stone
                         break;
                     }
+                    // Continue flowing along this direction
                     nx += dx; ny += dy;
                 }
             }
         }
-        
-        // No longer need to convert from std::set
         return result;
     }
     
-    static std::vector<std::vector<int>> calculate_river_push_paths(const FastBoard& board, int river_x, int river_y, int stone_x, int stone_y, Player stone_owner, int rows, int cols, const std::vector<int>& score_cols) {
-        FastBoard temp_board = board;
-        temp_board[stone_y][stone_x] = temp_board[river_y][river_x];
-        temp_board[river_y][river_x] = Piece{}; // Clear the river's original position
-        return explore_river_network(temp_board, stone_x, stone_y, stone_x, stone_y, stone_owner, rows, cols, score_cols);
+    /**
+     * @brief [CORRECTED] Wrapper function to get destinations for a river-on-stone push.
+     *
+     * @param river_x Pusher's X (the river piece).
+     * @param river_y Pusher's Y (the river piece).
+     * @param stone_x Pushed piece's X (the stone piece).
+     * @param stone_y Pushed piece's Y (the stone piece).
+     * @param stone_owner The owner of the pushed stone.
+     */
+    static std::vector<std::vector<int>> calculate_river_push_paths(
+        const FastBoard& board, 
+        int river_x, int river_y, 
+        int stone_x, int stone_y, 
+        Player stone_owner, 
+        int rows, int cols, 
+        const std::vector<int>& score_cols
+    ) {
+        // --- FIX: Replaced incorrect temp_board simulation ---
+        // This now correctly calls explore_river_network, which handles the
+        // river_push=True logic from the Python engine.
+        //
+        // - (stone_x, stone_y) is the start of the flow (start_rx, start_ry)
+        // - (river_x, river_y) is the mover's square (moving_sx, moving_sy)
+        // - stone_owner is the 'player' to check rival_score_area against
+        return explore_river_network(
+            board, 
+            stone_x, stone_y,  // Start flow from the stone's position
+            river_x, river_y,  // Pass the pusher's position
+            stone_owner,       // Check scoring for the stone's owner
+            rows, cols, score_cols, 
+            true               // Set river_push flag to true
+        );
+        // --- END FIX ---
     }
 };
+
+
 
 // ---- BoardSimulator Class (Refactored) ----
 class BoardSimulator {
@@ -852,9 +963,10 @@ uint64_t SearchManager::compute_hash(const FastBoard& board, Player player, int 
 
 Move SearchManager::find_best_move(const FastBoard& board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, const std::set<uint64_t>& position_history) {
     const auto start_time = std::chrono::steady_clock::now();
-    const double time_allowance = std::min(0.6,current_player_time * 0.85);
+    double time_allowance = std::min(1.5,current_player_time * 0.85);
     const Player opponent_player = agent.opp_side_; // Refactored
-    const int max_search_depth = 3;
+    int max_search_depth = 3;
+    if( current_player_time > 60.0 ){ max_search_depth = 4; time_allowance = 3.0; }
     Move best_action;
 
     transposition_table.clear(); // Clear TT at the start of a new move search
@@ -1027,19 +1139,18 @@ double SearchManager::alpha_beta_search(const FastBoard& board_state, int depth,
     return score_to_store;
 }
 
-
-PYBIND11_MODULE(student_agent_module, m) {
-    py::class_<Move>(m, "Move")
-        .def_readonly("action", &Move::action)
-        .def_readonly("from_pos", &Move::from)
-        .def_readonly("to_pos", &Move::to)
-        .def_readonly("pushed_to", &Move::pushed_to)
-        .def_readonly("orientation", &Move::orientation);
-
-    py::class_<StudentAgent>(m, "StudentAgent")
-        .def(py::init<std::string>())
-        .def("choose", &StudentAgent::choose)
-        .def("set_heuristic_weights", &StudentAgent::set_heuristic_weights)
-        .def("evaluate_with_method", &StudentAgent::evaluate_with_method);
 }
+PYBIND11_MODULE(friend_agent_module, m) {
+    py::class_<xyz::Move>(m, "Move")
+        .def_readonly("action", &xyz::Move::action)
+        .def_readonly("from_pos", &xyz::Move::from)
+        .def_readonly("to_pos", &xyz::Move::to)
+        .def_readonly("pushed_to", &xyz::Move::pushed_to)
+        .def_readonly("orientation", &xyz::Move::orientation);
 
+    py::class_<xyz::StudentAgent>(m, "StudentAgent")
+        .def(py::init<std::string>())
+        .def("choose", &xyz::StudentAgent::choose)
+        .def("set_heuristic_weights", &xyz::StudentAgent::set_heuristic_weights)
+        .def("evaluate_with_method", &xyz::StudentAgent::evaluate_with_method);
+}

@@ -14,6 +14,7 @@ namespace py = pybind11;
 #include <string_view>
 #include <vector>
 #include <iostream>
+#include <iomanip>
 #include <array>
 #include <set>
 #include <queue>
@@ -292,32 +293,16 @@ private:
 
     // ---- [UPDATED: OPENING BOOK LOGIC ADDED] ----
     
-    /**
-     * @brief Holds the opening moves for both 'circle' and 'square' players.
-     */
     std::map<OWNER, std::vector<Move>> opening_book_moves_;
     
-    /**
-     * @brief Tracks the current index in our opening_book_moves_ vector.
-     */
+    
     int opening_book_index_;
     
-    /**
-     * @brief If this becomes false, we stop using the opening book (e.g., if opponent interferes).
-     */
+    
     bool opening_book_active_;
     
-    /**
-     * @brief Populates the opening_book_moves_ map with hardcoded move sequences.
-     */
     void init_opening_book();
     
-    /**
-     * @brief Checks if the opponent's last move interfered with our opening plan.
-     * @param board The current board state.
-     * @param move The hardcoded move we *want* to make.
-     * @return true if the move is still valid, false if opponent interfered.
-     */
     bool validate_opening_move(const CellMap& board, const Move& move, int rows, int cols, const std::vector<int>& score_cols) const;
     
     // ---- [END OF UPDATE] ----
