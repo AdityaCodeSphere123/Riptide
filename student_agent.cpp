@@ -1412,16 +1412,15 @@ void StudentAgent::init_opening_book() {
     circle_moves.emplace_back("flip", std::vector<int>{6, 9}, std::vector<int>{6, 9}, std::vector<int>{}, "horizontal");
     circle_moves.emplace_back("flip", std::vector<int>{7, 9}, std::vector<int>{7, 9}, std::vector<int>{}, "horizontal");
     circle_moves.emplace_back("flip", std::vector<int>{8, 9}, std::vector<int>{8, 9}, std::vector<int>{}, "horizontal");
-    circle_moves.emplace_back("flip", std::vector<int>{7, 8}, std::vector<int>{7, 8}, std::vector<int>{}, "vertical");
+    circle_moves.emplace_back("flip", std::vector<int>{5, 9}, std::vector<int>{5, 9}, std::vector<int>{}, "vertical");
     circle_moves.emplace_back("flip", std::vector<int>{8, 8}, std::vector<int>{8, 8}, std::vector<int>{}, "vertical");
     circle_moves.emplace_back("move", std::vector<int>{8, 8}, std::vector<int>{11, 9});
     circle_moves.emplace_back("move", std::vector<int>{8, 9}, std::vector<int>{11, 0});
-    circle_moves.emplace_back("move", std::vector<int>{7, 8}, std::vector<int>{6, 0});
+    circle_moves.emplace_back("move", std::vector<int>{5, 9}, std::vector<int>{6, 0});
     circle_moves.emplace_back("move", std::vector<int>{7, 9}, std::vector<int>{6, 2});
-    circle_moves.emplace_back("move", std::vector<int>{5, 9}, std::vector<int>{5, 2});
-    circle_moves.emplace_back("move", std::vector<int>{6, 8}, std::vector<int>{4, 2});
-    circle_moves.emplace_back("move", std::vector<int>{6, 9}, std::vector<int>{5, 9});
-    circle_moves.emplace_back("move", std::vector<int>{5, 8}, std::vector<int>{7, 2});
+    circle_moves.emplace_back("flip", std::vector<int>{4, 9}, std::vector<int>{4, 9}, std::vector<int>{}, "horizontal");
+    circle_moves.emplace_back("move", std::vector<int>{3, 9}, std::vector<int>{4, 2});
+    circle_moves.emplace_back("move", std::vector<int>{4, 8}, std::vector<int>{5, 2});
     opening_book_moves_[OWNER::CIRCLE] = std::move(circle_moves);
 
     // --- SQUARE'S MOVES ---
@@ -1429,16 +1428,15 @@ void StudentAgent::init_opening_book() {
     square_moves.emplace_back("flip", std::vector<int>{6, 3}, std::vector<int>{6, 3}, std::vector<int>{}, "horizontal");
     square_moves.emplace_back("flip", std::vector<int>{7, 3}, std::vector<int>{7, 3}, std::vector<int>{}, "horizontal");
     square_moves.emplace_back("flip", std::vector<int>{8, 3}, std::vector<int>{8, 3}, std::vector<int>{}, "horizontal");
-    square_moves.emplace_back("flip", std::vector<int>{7, 4}, std::vector<int>{7, 4}, std::vector<int>{}, "vertical");
+    square_moves.emplace_back("flip", std::vector<int>{5, 3}, std::vector<int>{5, 3}, std::vector<int>{}, "vertical");
     square_moves.emplace_back("flip", std::vector<int>{8, 4}, std::vector<int>{8, 4}, std::vector<int>{}, "vertical");
     square_moves.emplace_back("move", std::vector<int>{8, 4}, std::vector<int>{11, 3});
     square_moves.emplace_back("move", std::vector<int>{8, 3}, std::vector<int>{11, 12});
-    square_moves.emplace_back("move", std::vector<int>{7, 4}, std::vector<int>{6, 12});
+    square_moves.emplace_back("move", std::vector<int>{5, 3}, std::vector<int>{6, 12});
     square_moves.emplace_back("move", std::vector<int>{7, 3}, std::vector<int>{6, 10});
-    square_moves.emplace_back("move", std::vector<int>{5, 3}, std::vector<int>{5, 10});
-    square_moves.emplace_back("move", std::vector<int>{6, 4}, std::vector<int>{4, 10});
-    square_moves.emplace_back("move", std::vector<int>{6, 3}, std::vector<int>{5, 3});
-    square_moves.emplace_back("move", std::vector<int>{5, 4}, std::vector<int>{7, 10});
+    square_moves.emplace_back("flip", std::vector<int>{4, 3}, std::vector<int>{4, 3}, std::vector<int>{}, "horizontal");
+    square_moves.emplace_back("move", std::vector<int>{3, 3}, std::vector<int>{4, 10});
+    square_moves.emplace_back("move", std::vector<int>{4, 4}, std::vector<int>{5, 10});
     opening_book_moves_[OWNER::SQUARE] = std::move(square_moves);
 }
 // ---- [END OF NEWLY ADDED FUNCTION] ----
