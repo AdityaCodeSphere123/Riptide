@@ -29,10 +29,6 @@ namespace py = pybind11;
 
 using Board = std::vector<std::vector<std::map<std::string, std::string>>>;
 
-// ---- HIGH-PERFORMANCE BOARD REPRESENTATION ----
-
-// ---- HIGH-PERFORMANCE BOARD REPRESENTATION ----
-
 // Use bit-packing for maximum efficiency (fits in single byte)
 enum class OWNER : uint8_t { 
     NONE = 0b00,    // 0
@@ -51,10 +47,6 @@ enum class ORIENTATION : uint8_t {
     VERTICAL = 0b10    // 2
 };
 
-/**
- * @brief A lightweight, cache-friendly struct to represent a single piece.
- * Total size: 3 bytes (highly optimized for cache)
- */
 struct Piece {
     OWNER player {OWNER::NONE};
     FACE side {FACE::STONE};
@@ -76,9 +68,7 @@ struct Piece {
     }
 };
 
-// Optimized helper functions with constexpr and noexcept
 constexpr OWNER opponent(OWNER p) noexcept {
-    // Branchless XOR swap: SQUARE^3=CIRCLE, CIRCLE^3=SQUARE
     return (p == OWNER::NONE) ? OWNER::NONE : 
            static_cast<OWNER>(static_cast<uint8_t>(p) ^ 0b11);
 }
@@ -104,23 +94,7 @@ constexpr bool within_board_limits(int x, int y, int rows, int cols) noexcept {
 
 using CellMap = std::vector<std::vector<Piece>>;
 
-// ---- UTILITY FUNCTIONS ----
 
-// inline OWNER playerFromStr(std::string_view s) {
-//     return (s == "square") ? OWNER::SQUARE : OWNER::CIRCLE;
-// }
-
-// inline OWNER opponent(OWNER p) {
-//     return (p == OWNER::SQUARE) ? OWNER::CIRCLE : OWNER::SQUARE;
-// }
-
-// constexpr std::string_view opponent(std::string_view p) {
-//     return (p == "square") ? "circle" : "square";
-// }
-
-
-
-// Function prototypes for non-trivial utilities implemented in cpp
 std::vector<std::pair<int, int>> get_opponent_scoring_coordinates(OWNER player, int rows, int cols, const std::vector<int>& score_cols);
 
 bool is_opponent_scoring_cell(OWNER player, int x, int y, int rows, int cols, const std::vector<int>& score_cols);
@@ -315,6 +289,38 @@ private:
     std::mt19937 prng; 
     mutable TacticalEvaluator heuristic_evaluator;
     std::set<uint64_t> position_history;
+
+    // ---- [UPDATED: OPENING BOOK LOGIC ADDED] ----
+    
+    /**
+     * @brief Holds the opening moves for both 'circle' and 'square' players.
+     */
+    std::map<OWNER, std::vector<Move>> opening_book_moves_;
+    
+    /**
+     * @brief Tracks the current index in our opening_book_moves_ vector.
+     */
+    int opening_book_index_;
+    
+    /**
+     * @brief If this becomes false, we stop using the opening book (e.g., if opponent interferes).
+     */
+    bool opening_book_active_;
+    
+    /**
+     * @brief Populates the opening_book_moves_ map with hardcoded move sequences.
+     */
+    void init_opening_book();
+    
+    /**
+     * @brief Checks if the opponent's last move interfered with our opening plan.
+     * @param board The current board state.
+     * @param move The hardcoded move we *want* to make.
+     * @return true if the move is still valid, false if opponent interfered.
+     */
+    bool validate_opening_move(const CellMap& board, const Move& move, int rows, int cols, const std::vector<int>& score_cols) const;
+    
+    // ---- [END OF UPDATE] ----
 };
 
 #endif // STUDENT_AGENT_HPP

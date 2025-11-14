@@ -496,71 +496,6 @@ std::array<int, 3> RiverNetworkManager::count_vertical_feeder_obstacles(const Ce
     return cnt;
 }
 
-
-// int RiverNetworkManager::evaluate_river_system_potential(const CellMap& board, OWNER player, int rows, int cols, const std::vector<int>& score_cols, double friendly_weight, double opponent_weight) const {
-//     int friendly_score_component = 0;
-//     int opponent_score_component = 0;
-//     const OWNER opponent_player = opponent(player);
-
-//     for (int y = 0; y < rows; ++y) {
-//         for (int x = 0; x < cols; ++x) {
-//             const auto& cell = board[y][x];
-//             if (cell.isEmpty() || cell.side != FACE::RIVER) continue;
-
-//             int friendly_stones_near = 0;
-//             int opponent_stones_near = 0;
-//             std::pair<int, int> friendly_stone_pos = {-1, -1};
-//             std::pair<int, int> opponent_stone_pos = {-1, -1};
-            
-//             for (const auto& [dx, dy] : {std::pair{1,0}, {-1,0}, {0,1}, {0,-1}}) {
-//                 const int adj_x = x + dx;
-//                 const int adj_y = y + dy;
-                
-//                 if (!within_board_limits(adj_x, adj_y, rows, cols)) continue;
-//                 if (is_player_scoring_slot(x, y, player, rows, cols, score_cols) || is_opponent_scoring_cell(player,x, y, rows, cols, score_cols)) continue;
-                
-//                 const auto& adj_cell = board[adj_y][adj_x];
-//                 if (adj_cell.isEmpty() || is_player_scoring_slot(adj_x, adj_y, player, rows, cols, score_cols) || is_opponent_scoring_cell(player, adj_x, adj_y, rows, cols, score_cols)) continue;
-                
-//                 if (adj_cell.player == player) {
-//                     friendly_stones_near++;
-//                     if (friendly_stone_pos.first == -1) friendly_stone_pos = {adj_x, adj_y};
-//                 } else {
-//                     opponent_stones_near++;
-//                     if (opponent_stone_pos.first == -1) opponent_stone_pos = {adj_x, adj_y};
-//                 }
-//             }
-            
-//             int max_river_distance = 4; // Default for small
-//             if (rows >= 17) {
-//                 max_river_distance = 10; // e.g., for large
-//             } else if (rows >= 15) {
-//                 max_river_distance = 8; // e.g., for medium
-//             }
-//             if (friendly_stones_near > 0) {
-//                 const auto destinations = try_river_flow_path(board, x, y, friendly_stone_pos.first, friendly_stone_pos.second, player, rows, cols, score_cols);
-//                 int best_potential_score = 0;
-//                 for (const auto& dest : destinations) {
-//                     const int distance = std::clamp(distance_to_own_scoring_area(dest[0], dest[1], player, rows, cols, score_cols), 0, max_river_distance);
-//                     best_potential_score = std::max(best_potential_score, max_river_distance - distance);
-//                 }
-//                 friendly_score_component += best_potential_score * friendly_stones_near;
-//             }
-            
-//             if (opponent_stones_near > 0) {
-//                 const auto opp_destinations = try_river_flow_path(board, x, y, opponent_stone_pos.first, opponent_stone_pos.second, opponent_player, rows, cols, score_cols);
-//                 int best_opp_potential_score = 0;
-//                 for (const auto& dest : opp_destinations) {
-//                     const int distance = std::clamp(distance_to_own_scoring_area(dest[0], dest[1], opponent_player, rows, cols, score_cols), 0, max_river_distance);
-//                     best_opp_potential_score = std::max(best_opp_potential_score, max_river_distance - distance);
-//                 }
-//                 opponent_score_component += best_opp_potential_score * opponent_stones_near;
-//             }
-//         }
-//     }
-//     return static_cast<int>(friendly_weight * friendly_score_component + opponent_weight * opponent_score_component);
-// }
-
 int RiverNetworkManager::evaluate_river_system_potential(
     const CellMap& current_board_state, 
     OWNER evaluating_player, 
@@ -786,59 +721,6 @@ std::vector<std::vector<int>> RiverNetworkManager::try_river_flow_path(const Cel
     }
     return reachable;
 }
-
-
-// BeamStats RiverNetworkManager::calculate_beam_statistics(const CellMap& board, OWNER player, int rows, int cols) const {
-//     BeamStats bs;
-    
-//     // 1. Get OPPONENT's score row (for the "near_band" check)
-//     const OWNER opp_player = opponent(player);
-//     const int opp_score_row = (opp_player == OWNER::SQUARE) ? bottom_score_row(rows) : top_score_row();
-
-//     // 2. Define the "attacking half" of the board for the *current* player
-//     // (Circle scores top, so its attacking half is the bottom)
-//     const int yStart = (player == OWNER::CIRCLE) ? (rows / 2) + 1 : 0;
-//     const int yEnd = (player == OWNER::CIRCLE) ? rows - 1 : (rows / 2) - 1;
-    
-//     // Helper lambda to check for specific "edge" columns (from Hilaan's code)
-//     // These are adjacent to the central scoring columns
-//     auto is_side_edge_col = [&](int x) { return (x == 3 || x == 4 || x == 7 || x == 8); };
-
-//     for (int y = 0; y < rows; ++y) {
-//         for (int x = 0; x < cols; ++x) {
-//             const auto& p = board[y][x];
-
-//             // 3. Find one of our horizontal rivers
-//             if (p.isEmpty() || p.player != player || p.side != FACE::RIVER || p.orientation != ORIENTATION::HORIZONTAL) {
-//                 continue;
-//             }
-
-//             // 4. Calculate stats for this piece
-
-//             // (Stat: total) Is it in our attacking half?
-//             if (y >= yStart && y <= yEnd) {
-//                 bs.total++;
-//             }
-
-//             // (Stat: near_band_edges) Is it on a row adjacent to the *opponent's*
-//             // score band AND on a "side edge" column?
-//             if ((y == opp_score_row - 1 || y == opp_score_row + 1) && is_side_edge_col(x)) {
-//                 bs.near_band_edges++;
-//             }
-
-//             // (Stat: run2plus) Check the piece to the right
-//             if (x + 1 < cols) {
-//                 const auto& next_p = board[y][x + 1];
-//                 if (!next_p.isEmpty() && next_p.player == player && 
-//                     next_p.side == FACE::RIVER && next_p.orientation == ORIENTATION::HORIZONTAL) 
-//                 {
-//                     bs.run2plus++;
-//                 }
-//             }
-//         }
-//     }
-//     return bs;
-// }
 
 BeamStats RiverNetworkManager::calculate_beam_statistics(const CellMap& current_board_state, OWNER evaluating_player, int board_height, int board_width) const {
     BeamStats statistics_accumulator;
@@ -1509,10 +1391,86 @@ double SearchManager::alpha_beta_search(const CellMap& board_state, int depth, d
 StudentAgent::StudentAgent(std::string player_side) 
     : side_str_(std::move(player_side)), 
       prng(rd()), 
-      heuristic_evaluator(1.0, -2.3) {
+      heuristic_evaluator(1.0, -2.3),
+      // ---- [NEWLY ADDED] ----
+      opening_book_index_(0),
+      opening_book_active_(true)
+      // ---- [END OF NEW] ----
+{
     side_ = playerFromStr(side_str_);
     opp_side_ = opponent(side_);
+    
+    // ---- [NEWLY ADDED] ----
+    init_opening_book(); // Populate the opening moves
+    // ---- [END OF NEW] ----
 }
+
+// ---- [NEWLY ADDED FUNCTION] ----
+void StudentAgent::init_opening_book() {
+    // --- CIRCLE'S MOVES ---
+    std::vector<Move> circle_moves;
+    circle_moves.emplace_back("flip", std::vector<int>{6, 9}, std::vector<int>{6, 9}, std::vector<int>{}, "horizontal");
+    circle_moves.emplace_back("flip", std::vector<int>{7, 9}, std::vector<int>{7, 9}, std::vector<int>{}, "horizontal");
+    circle_moves.emplace_back("flip", std::vector<int>{8, 9}, std::vector<int>{8, 9}, std::vector<int>{}, "horizontal");
+    circle_moves.emplace_back("flip", std::vector<int>{7, 8}, std::vector<int>{7, 8}, std::vector<int>{}, "vertical");
+    circle_moves.emplace_back("flip", std::vector<int>{8, 8}, std::vector<int>{8, 8}, std::vector<int>{}, "vertical");
+    circle_moves.emplace_back("move", std::vector<int>{8, 8}, std::vector<int>{11, 9});
+    circle_moves.emplace_back("move", std::vector<int>{8, 9}, std::vector<int>{11, 0});
+    circle_moves.emplace_back("move", std::vector<int>{7, 8}, std::vector<int>{6, 0});
+    circle_moves.emplace_back("move", std::vector<int>{7, 9}, std::vector<int>{6, 2});
+    circle_moves.emplace_back("move", std::vector<int>{5, 9}, std::vector<int>{5, 2});
+    circle_moves.emplace_back("move", std::vector<int>{6, 8}, std::vector<int>{4, 2});
+    circle_moves.emplace_back("move", std::vector<int>{6, 9}, std::vector<int>{5, 9});
+    circle_moves.emplace_back("move", std::vector<int>{5, 8}, std::vector<int>{7, 2});
+    opening_book_moves_[OWNER::CIRCLE] = std::move(circle_moves);
+
+    // --- SQUARE'S MOVES ---
+    std::vector<Move> square_moves;
+    square_moves.emplace_back("flip", std::vector<int>{6, 3}, std::vector<int>{6, 3}, std::vector<int>{}, "horizontal");
+    square_moves.emplace_back("flip", std::vector<int>{7, 3}, std::vector<int>{7, 3}, std::vector<int>{}, "horizontal");
+    square_moves.emplace_back("flip", std::vector<int>{8, 3}, std::vector<int>{8, 3}, std::vector<int>{}, "horizontal");
+    square_moves.emplace_back("flip", std::vector<int>{7, 4}, std::vector<int>{7, 4}, std::vector<int>{}, "vertical");
+    square_moves.emplace_back("flip", std::vector<int>{8, 4}, std::vector<int>{8, 4}, std::vector<int>{}, "vertical");
+    square_moves.emplace_back("move", std::vector<int>{8, 4}, std::vector<int>{11, 3});
+    square_moves.emplace_back("move", std::vector<int>{8, 3}, std::vector<int>{11, 12});
+    square_moves.emplace_back("move", std::vector<int>{7, 4}, std::vector<int>{6, 12});
+    square_moves.emplace_back("move", std::vector<int>{7, 3}, std::vector<int>{6, 10});
+    square_moves.emplace_back("move", std::vector<int>{5, 3}, std::vector<int>{5, 10});
+    square_moves.emplace_back("move", std::vector<int>{6, 4}, std::vector<int>{4, 10});
+    square_moves.emplace_back("move", std::vector<int>{6, 3}, std::vector<int>{5, 3});
+    square_moves.emplace_back("move", std::vector<int>{5, 4}, std::vector<int>{7, 10});
+    opening_book_moves_[OWNER::SQUARE] = std::move(square_moves);
+}
+// ---- [END OF NEWLY ADDED FUNCTION] ----
+
+
+// ---- [NEWLY ADDED FUNCTION] ----
+// Helper: strict equality for moves (includes optional orientation and pushed_to)
+static bool opening_move_equals(const Move &a, const Move &b) {
+    if (a.action != b.action) return false;
+    if (a.from != b.from) return false;
+    if (a.to != b.to) return false;
+    if (a.pushed_to != b.pushed_to) return false;
+
+    // Both optionals: either both not set, or both set and equal strings
+    if (a.orientation.has_value() != b.orientation.has_value()) return false;
+    if (a.orientation.has_value() && b.orientation.has_value() && *a.orientation != *b.orientation) return false;
+
+    return true;
+}
+
+bool StudentAgent::validate_opening_move(const CellMap& board, const Move& move, int rows, int cols, const std::vector<int>& score_cols) const {
+    // Use the full legal-move generator so we only accept moves that are truly legal in this position.
+    auto legal = MoveGenerator::calculate_possible_actions(board, side_, rows, cols, score_cols);
+    for (const auto &lm : legal) {
+        if (opening_move_equals(lm, move)) return true;
+    }
+    return false;
+}
+
+// ---- [END OF NEWLY ADDED FUNCTION] ----
+
+
 
 void StudentAgent::set_heuristic_weights(double weight_a, double weight_b) {
     heuristic_evaluator.update_evaluation_weights(weight_a, weight_b);
@@ -1524,7 +1482,42 @@ double StudentAgent::evaluate_with_method(const Board& py_board, int rows, int c
 }
 
 Move StudentAgent::choose(const Board& py_board, int rows, int cols, const std::vector<int>& score_cols, float current_player_time, float opponent_time) {
+
     CellMap board = convert_pyboard_to_fastboard(py_board, rows, cols);
+    
+    // ---- [NEWLY ADDED OPENING BOOK LOGIC - robust version] ----
+    if (opening_book_active_ && opening_book_index_ < opening_book_moves_[side_].size()) {
+        const auto &book_moves = opening_book_moves_.at(side_);
+
+        // Find the first valid book move at-or-after opening_book_index_
+        int chosen_index = -1;
+        for (size_t i = opening_book_index_; i < book_moves.size(); ++i) {
+            if (validate_opening_move(board, book_moves[i], rows, cols, score_cols)) {
+                chosen_index = static_cast<int>(i);
+                break;
+            }
+        }
+
+        if (chosen_index >= 0) {
+            const Move &next_move = book_moves[chosen_index];
+
+            // Advance index to the move AFTER the one we are playing
+            opening_book_index_ = chosen_index + 1;
+
+            // Update position history: insert current position's hash (as before)
+            SearchManager temp_search_manager(*this);
+            uint64_t current_hash = temp_search_manager.compute_hash(board, side_, rows, cols);
+            position_history.insert(current_hash);
+
+            return next_move;
+        } else {
+            // No valid book move found (opponent interfered with the planned sequence).
+            opening_book_active_ = false;
+            // fall-through to minimax below
+        }
+    }
+    // ---- [END OPENING BOOK LOGIC] ----
+
     
     SearchManager search_manager(*this);
 
