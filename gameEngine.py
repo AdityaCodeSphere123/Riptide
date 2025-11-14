@@ -42,7 +42,6 @@ class Piece:
         self.owner = owner
         self.side = side
         self.orientation = orientation if orientation else "horizontal"
-        
     def copy(self): return Piece(self.owner, self.side, self.orientation)
     def to_dict(self): return {"owner":self.owner,"side":self.side,"orientation":self.orientation}
     @staticmethod
@@ -885,14 +884,17 @@ def run_gui(mode:str, circle_strategy:str, square_strategy:str, load_file:Option
                         selected=None; highlights=set(); action_mode=None; push_stage=None; push_candidate=None
                         turn_start = time.time()  # NEW: reset timer when switching to next (human) turn
                     else:
-                        # current = opponent(current)
-                        # turn_start = time.time()
-                        error_msg = f"\n\nFATAL: AI '{current}' submitted an illegal move.\nREASON: {info}\nMOVE: {move}\n"
-                        print(error_msg)
-                        raise ValueError(error_msg)
+                        # Invalid move: opponent wins immediately
+                        winner = opponent(current)
+                        game_over = True
+                        msg = f"INVALID MOVE by {current.title()}! {winner.title()} wins!"
+                        print(f"Invalid move by {current}: {info}")
                 else:
-                    current = opponent(current)
-                    turn_start = time.time()
+                    # No move returned: opponent wins immediately
+                    winner = opponent(current)
+                    game_over = True
+                    msg = f"NO MOVE by {current.title()}! {winner.title()} wins!"
+                    print(f"No move returned by {current}")
             draw_board(screen, board, rows, cols, score_cols, selected, highlights, msg, timers, current)
             turn += 1
             if turn > 1000:
@@ -1269,24 +1271,17 @@ def run_cli(mode:str, circle_strategy:str, square_strategy:str, load_file:Option
                 break
 
             if move is None:
-                print(f"AI {current} has no moves; pass")
-                current = opponent(current)
-                turn += 1
-                if turn > 1000:
-                    print("Turn limit reached -> draw"); break
-                # do not count the "press enter to continue" as clock time; skip it
-                input("\nPress Enter to continue...")  # keep for readability
-                continue
+                print(f"AI {current} returned no move - INVALID!")
+                winner = opponent(current)
+                print(f"{current.title()} loses due to no move. {winner.title()} wins!")
+                break
             ok,msg = validate_and_apply_move(board, move, current, rows, cols, score_cols)
             print(f"AI {current} -> {move}")
             print(f"Result: {msg}")
             if not ok:
-                current = opponent(current)
-                turn += 1
-                if turn > 1000:
-                    print("Turn limit reached -> draw"); break
-                input("\nPress Enter to continue...")
-                continue
+                winner = opponent(current)
+                print(f"{current.title()} made invalid move. {winner.title()} wins!")
+                break
             else:
                 moves_since_last_check += 1
         else:
@@ -1337,7 +1332,7 @@ def run_cli(mode:str, circle_strategy:str, square_strategy:str, load_file:Option
         
         # Check for stalemate after every 4 moves (2 per player)
         if moves_since_last_check >= 4:
-            current_state = board_to_hash(board) 
+            current_state = board_to_hash(board)
             board_state_history.append(current_state)
             moves_since_last_check = 0
             
@@ -1374,8 +1369,8 @@ def run_cli(mode:str, circle_strategy:str, square_strategy:str, load_file:Option
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["hvh","hvai","aivai"], default="hvai")
-    ap.add_argument("--circle", default="random")
-    ap.add_argument("--square", default="random")
+    ap.add_argument("--circle", choices=["random","student","student_cpp"], default="random")
+    ap.add_argument("--square", choices=["random","student","student_cpp"], default="random")
     ap.add_argument("--load", default=None)
     ap.add_argument("--nogui", action="store_true")
     ap.add_argument("--time", type=float, default=1.0, help="Time per player in minutes (default: 1.0)")
@@ -1401,4 +1396,3 @@ def main():
 
 if __name__=="__main__":
     main()
-    
