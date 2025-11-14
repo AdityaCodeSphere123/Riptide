@@ -135,7 +135,7 @@ CellMap convert_pyboard_to_fastboard(const Board& source_board_data, int board_h
     return converted_board;
 }
 
-// Helper function: find an immediate scoring move (1-move score)
+
 static Move find_one_move_score(
     const CellMap& board,
     OWNER my_side,
@@ -244,257 +244,247 @@ static Move find_one_move_score(
     return Move{};
 }
 
-// ============= SCORING AREA REARRANGEMENT (FSM) =============
 
-// Helper: Check if any of our pieces outside the scoring row want to move into a specific scoring slot
-static bool my_adjacent_outside_wants(
-    const CellMap& board,
-    int rows, int cols,
-    OWNER my_side,
-    OWNER opponent_side,
-    int x_goal, int y_goal,
-    const std::vector<int>& score_cols
+static Move optimize_zone_layout(
+    const CellMap& grid,
+    OWNER owner,
+    OWNER rival,
+    int h, int w,
+    const std::vector<int>& zone_cols
 ) {
-    const std::array<std::pair<int, int>, 4> directions = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    std::cerr << "  [REARRANGE] Starting scoring rearrangement check...\n";
+    const int target_row = (owner == OWNER::CIRCLE) ? top_score_row() : bottom_score_row(h);
+    std::cerr << "  [REARRANGE] Scoring row: " << target_row << "\n";
     
-    for (const auto& [dx, dy] : directions) {
-        int ax = x_goal + dx;
-        int ay = y_goal + dy;
-        
-        if (!within_board_limits(ax, ay, rows, cols)) continue;
-        if (is_player_scoring_slot(ax, ay, my_side, rows, cols, score_cols)) continue;
-        
-        const auto& c = board[ay][ax];
-        if (!c.isEmpty() && c.player == my_side && c.side == FACE::STONE)
-            return true;
+    // Early abort: check for rival contamination
+    int col_check = 0;
+    while (col_check < 4) {
+        const auto& cell = grid[target_row][zone_cols[col_check]];
+        if (!cell.isEmpty() && cell.player == rival) {
+            std::cerr << "  [REARRANGE] ABORT: Opponent contamination in scoring row at column " << zone_cols[col_check] << "\n";
+            return Move{};
+        }
+        ++col_check;
     }
-    return false;
-}
-
-// FSM Step: Rearrange stones within scoring row to make room for incoming stones
-// This detects when a stone outside wants to enter but the slot is occupied by our own stone
-// Returns a move to shift stones within the scoring row to create space
-static Move scoring_fsm_step(
-    const CellMap& board,
-    OWNER my_side,
-    OWNER opponent_side,
-    int rows, int cols,
-    const std::vector<int>& score_cols
-) {
-    std::cerr << "  [FSM] Starting scoring FSM check...\n";
-    const int scoring_row = (my_side == OWNER::CIRCLE) ? top_score_row() : bottom_score_row(rows);
-    std::cerr << "  [FSM] Scoring row: " << scoring_row << "\n";
+    std::cerr << "  [REARRANGE] No opponent contamination detected.\n";
+    std::cerr << "  [REARRANGE] No opponent contamination detected.\n";
     
-    // First check: if opponent has ANY piece in our scoring row, skip this optimization entirely
-    for (int x : score_cols) {
-        const auto& c = board[scoring_row][x];
-        if (!c.isEmpty() && c.player == opponent_side) {
-            std::cerr << "  [FSM] ABORT: Opponent contamination in scoring row at column " << x << "\n";
-            return Move{}; // Opponent contamination - abort FSM entirely
-        }
+    // Build slot occupancy bitmap (4 slots max)
+    bool slot_has_stone[4] = {false, false, false, false};
+    int slot_idx = 0;
+    while (slot_idx < 4) {
+        const auto& cell = grid[target_row][zone_cols[slot_idx]];
+        slot_has_stone[slot_idx] = (!cell.isEmpty() && cell.player == owner && cell.side == FACE::STONE);
+        ++slot_idx;
     }
-    std::cerr << "  [FSM] No opponent contamination detected.\n";
-    std::cerr << "  [FSM] No opponent contamination detected.\n";
+    std::cerr << "  [REARRANGE] Occupancy map: [" << slot_has_stone[0] << ", " << slot_has_stone[1] << ", " << slot_has_stone[2] << ", " << slot_has_stone[3] << "]\n";
     
-    // Build occupancy map of scoring row (only count our stones)
-    bool occupied[4] = {false, false, false, false};
-    for (int i = 0; i < 4; ++i) {
-        const auto& cell = board[scoring_row][score_cols[i]];
-        if (!cell.isEmpty() && cell.player == my_side && cell.side == FACE::STONE) {
-            occupied[i] = true;
-        }
-    }
-    std::cerr << "  [FSM] Occupancy map: [" << occupied[0] << ", " << occupied[1] << ", " << occupied[2] << ", " << occupied[3] << "]\n";
+    // Scan each slot for rearrangement opportunity
+    static constexpr std::array<std::pair<int, int>, 4> deltas = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
     
-    // Check each scoring slot to see if it needs to be freed
-    for (int pos = 0; pos < 4; ++pos) {
-        int x_goal = score_cols[pos];
+    int current_slot = 0;
+    while (current_slot < 4) {
+        const int target_col = zone_cols[current_slot];
         
-        std::cerr << "  [FSM] Checking slot " << pos << " (column " << x_goal << ")...\n";
+        std::cerr << "  [REARRANGE] Checking slot " << current_slot << " (column " << target_col << ")...\n";
         
-        // Is there a piece outside wanting this slot?
-        if (!my_adjacent_outside_wants(board, rows, cols, my_side, opponent_side, x_goal, scoring_row, score_cols)) {
-            std::cerr << "  [FSM]   No demand for this slot\n";
-            continue; // No demand for this slot
-        }
-        std::cerr << "  [FSM]   ✓ Demand detected for slot " << pos << "!\n";
-        
-        // Is the slot already empty? Then one-move scorer will handle it
-        if (!occupied[pos]) {
-            std::cerr << "  [FSM]   ABORT: Slot is already empty - let immediate scoring handle it\n";
-            return Move{}; // Abort - let the immediate scoring move handle it
-        }
-        std::cerr << "  [FSM]   Slot is occupied and demanded - need rearrangement\n";
-        std::cerr << "  [FSM]   Slot is occupied and demanded - need rearrangement\n";
-        
-        // Slot is occupied and demanded - we need to rearrange
-        // Find empty slots in the scoring row
-        std::vector<int> empties;
-        for (int i = 0; i < 4; ++i) {
-            if (!occupied[i]) {
-                empties.push_back(i);
+        // Check if external stone wants this slot
+        bool has_demand = false;
+        int dir_idx = 0;
+        while (dir_idx < 4) {
+            const int check_col = target_col + deltas[dir_idx].first;
+            const int check_row = target_row + deltas[dir_idx].second;
+            
+            if (within_board_limits(check_col, check_row, h, w) && 
+                !is_player_scoring_slot(check_col, check_row, owner, h, w, zone_cols)) {
+                const auto& cell = grid[check_row][check_col];
+                if (!cell.isEmpty() && cell.player == owner && cell.side == FACE::STONE) {
+                    has_demand = true;
+                    break;
+                }
             }
+            ++dir_idx;
         }
         
-        std::cerr << "  [FSM]   Found " << empties.size() << " empty slots: ";
-        for (int e : empties) std::cerr << e << " ";
+        if (!has_demand) {
+            std::cerr << "  [REARRANGE]   No demand for this slot\n";
+            ++current_slot;
+            continue;
+        }
+        std::cerr << "  [REARRANGE]   ✓ Demand detected for slot " << current_slot << "!\n";
+        
+        // If slot is empty, immediate scorer handles it
+        if (!slot_has_stone[current_slot]) {
+            std::cerr << "  [REARRANGE]   ABORT: Slot is already empty - let immediate scoring handle it\n";
+            return Move{};
+        }
+        std::cerr << "  [REARRANGE]   Slot is occupied and demanded - need rearrangement\n";
+        std::cerr << "  [REARRANGE]   Slot is occupied and demanded - need rearrangement\n";
+        
+        // Find vacant slots (avoid vector allocation if possible)
+        int vacant_slots[4];
+        int vacant_count = 0;
+        int scan = 0;
+        while (scan < 4) {
+            if (!slot_has_stone[scan]) {
+                vacant_slots[vacant_count++] = scan;
+            }
+            ++scan;
+        }
+        
+        std::cerr << "  [REARRANGE]   Found " << vacant_count << " empty slots: ";
+        int print_idx = 0;
+        while (print_idx < vacant_count) {
+            std::cerr << vacant_slots[print_idx] << " ";
+            ++print_idx;
+        }
         std::cerr << "\n";
         
-        if (empties.empty()) {
-            std::cerr << "  [FSM]   Row is full - cannot rearrange\n";
-            return Move{}; // Row is full - cannot rearrange without leaving the scoring area
+        if (vacant_count == 0) {
+            std::cerr << "  [REARRANGE]   Row is full - cannot rearrange\n";
+            return Move{};
         }
         
-        // Find the best rearrangement: slide a stone into an empty slot
-        // Strategy: pick the empty slot closest to the demanded position,
-        // and slide the stone adjacent to it (creating a cascade toward the empty)
-        int best_empty_idx = -1;
-        int best_dist = 1000000;
-        int best_from = -1;
-        int best_to = -1;
+        // Find optimal shift: minimize distance
+        int optimal_vacant = -1;
+        int min_dist = 1000000;
+        int src_idx = -1;
+        int dst_idx = -1;
         
-        for (int e : empties) {
-            if (e == pos) continue; // Can't use the demanded slot as the destination
+        int vac_idx = 0;
+        while (vac_idx < vacant_count) {
+            const int vacant_pos = vacant_slots[vac_idx];
             
-            // Determine which adjacent stone to slide into this empty slot
-            // If empty is LEFT of demanded position: slide from right (e+1)
-            // If empty is RIGHT of demanded position: slide from left (e-1)
-            int from_idx = (e < pos) ? (e + 1) : (e - 1);
-            
-            if (from_idx < 0 || from_idx >= 4) continue;
-            if (!occupied[from_idx]) continue; // Must slide an actual stone
-            
-            // Prefer empty slots closer to the demanded position
-            int dist = std::abs(e - pos);
-            if (dist < best_dist || (dist == best_dist && e < best_empty_idx)) {
-                best_dist = dist;
-                best_empty_idx = e;
-                best_from = from_idx;
-                best_to = e;
+            if (vacant_pos != current_slot) {
+                // Calculate cascade source
+                const int candidate_src = (vacant_pos < current_slot) ? (vacant_pos + 1) : (vacant_pos - 1);
+                
+                if (candidate_src >= 0 && candidate_src < 4 && slot_has_stone[candidate_src]) {
+                    const int distance = std::abs(vacant_pos - current_slot);
+                    if (distance < min_dist || (distance == min_dist && vacant_pos < optimal_vacant)) {
+                        min_dist = distance;
+                        optimal_vacant = vacant_pos;
+                        src_idx = candidate_src;
+                        dst_idx = vacant_pos;
+                    }
+                }
             }
+            ++vac_idx;
         }
         
-        if (best_from != -1) {
-            // Return the rearrangement move
-            return Move{"move", {score_cols[best_from], scoring_row}, {score_cols[best_to], scoring_row}, {}, ""};
+        if (src_idx != -1) {
+            return Move{"move", {zone_cols[src_idx], target_row}, {zone_cols[dst_idx], target_row}, {}, ""};
         }
+        
+        ++current_slot;
     }
     
-    return Move{}; // No rearrangement needed
+    return Move{};
 }
 
 // ============= THREAT DETECTION SYSTEM =============
 
 // Struct to hold threat information
-struct Threat {
-    int stone_x = -1;
-    int stone_y = -1;
-    bool is_simple_threat = false;  // true if direct move to score, false if via river
-    int river_entry_x = -1;
-    int river_entry_y = -1;
-    std::vector<std::pair<int, int>> river_path_nodes;
-};
-
-// Check if opponent can score with a simple direct move from position (x, y)
-static bool opponent_can_simple_score(
-    const CellMap& board,
-    int x, int y,
-    OWNER opponent_side,
-    int rows, int cols,
-    const std::vector<int>& score_cols
+// Verify if adversary can achieve direct scoring move from coordinates (c, r)
+static bool adversary_direct_score_check(
+    const CellMap& grid,
+    int c, int r,
+    OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols
 ) {
-    const std::array<std::pair<int, int>, 4> directions = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
     
-    int dir_idx = 0;
-    while (dir_idx < 4) {
-        const auto& dir = directions[dir_idx];
-        int nx = x + dir.first;
-        int ny = y + dir.second;
+    int offset_idx = 0;
+    while (offset_idx < 4) {
+        const auto& delta = offsets[offset_idx];
+        int next_c = c + delta.first;
+        int next_r = r + delta.second;
         
-        if (within_board_limits(nx, ny, rows, cols) && 
-            board[ny][nx].isEmpty() && 
-            is_player_scoring_slot(nx, ny, opponent_side, rows, cols, score_cols)) {
+        if (within_board_limits(next_c, next_r, h, w) && 
+            grid[next_r][next_c].isEmpty() && 
+            is_player_scoring_slot(next_c, next_r, adversary, h, w, target_cols)) {
             return true;
         }
-        ++dir_idx;
+        ++offset_idx;
     }
     
     return false;
 }
 
-// Check if opponent can score via river network from position (x, y)
-static bool opponent_can_river_score(
-    const CellMap& board,
-    int x, int y,
-    OWNER opponent_side,
-    int rows, int cols,
-    const std::vector<int>& score_cols,
-    Threat& threat_info
+// Verify if adversary can achieve scoring via river pathway from coordinates (c, r)
+static bool adversary_river_score_check(
+    const CellMap& grid,
+    int c, int r,
+    OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols,
+    Defend& defense_data
 ) {
-    const std::array<std::pair<int, int>, 4> directions = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
     
-    int dir_idx = 0;
-    while (dir_idx < 4) {
-        const auto& dir = directions[dir_idx];
-        int rx = x + dir.first;
-        int ry = y + dir.second;
+    int offset_idx = 0;
+    while (offset_idx < 4) {
+        const auto& delta = offsets[offset_idx];
+        int river_c = c + delta.first;
+        int river_r = r + delta.second;
         
-        if (within_board_limits(rx, ry, rows, cols)) {
-            const auto& river_cell = board[ry][rx];
+        if (within_board_limits(river_c, river_r, h, w)) {
+            const auto& river_tile = grid[river_r][river_c];
             
-            if (!river_cell.isEmpty() && river_cell.side == FACE::RIVER) {
-                // Explore river network to find landings
-                auto landings = MoveGenerator::explore_river_network(
-                    board, rx, ry, x, y, opponent_side, rows, cols, score_cols, false
+            if (!river_tile.isEmpty() && river_tile.side == FACE::RIVER) {
+                // Analyze river pathway to locate exit points
+                auto exits = MoveGenerator::explore_river_network(
+                    grid, river_c, river_r, c, r, adversary, h, w, target_cols, false
                 );
                 
-                // Check if any landing is in opponent's scoring position
-                int landing_idx = 0;
-                while (landing_idx < static_cast<int>(landings.size())) {
-                    int lx = landings[landing_idx][0];
-                    int ly = landings[landing_idx][1];
+                // Determine if any exit leads to adversary's target zone
+                int exit_idx = 0;
+                while (exit_idx < static_cast<int>(exits.size())) {
+                    int exit_c = exits[exit_idx][0];
+                    int exit_r = exits[exit_idx][1];
                     
-                    if (is_player_scoring_slot(lx, ly, opponent_side, rows, cols, score_cols)) {
-                        // Found a river path to scoring area
-                        // Now trace the river network to record the path
-                        std::set<std::pair<int, int>> visited;
-                        std::queue<std::pair<int, int>> queue;
-                        queue.push({rx, ry});
-                        visited.insert({rx, ry});
+                    if (is_player_scoring_slot(exit_c, exit_r, adversary, h, w, target_cols)) {
+                        // Discovered river route to target zone
+                        // Trace the pathway to document all river segments
+                        std::set<std::pair<int, int>> explored;
+                        std::queue<std::pair<int, int>> pending;
+                        pending.push({river_c, river_r});
+                        explored.insert({river_c, river_r});
                         
-                        std::vector<std::pair<int, int>> river_nodes;
+                        std::vector<std::pair<int, int>> pathway_segments;
                         
-                        while (!queue.empty()) {
-                            auto [cx, cy] = queue.front();
-                            queue.pop();
+                        while (!pending.empty()) {
+                            auto [current_c, current_r] = pending.front();
+                            pending.pop();
                             
-                            const auto& cell = board[cy][cx];
-                            if (cell.isEmpty() || cell.side != FACE::RIVER) continue;
+                            const auto& tile = grid[current_r][current_c];
+                            if (tile.isEmpty() || tile.side != FACE::RIVER) continue;
                             
-                            river_nodes.emplace_back(cx, cy);
+                            pathway_segments.emplace_back(current_c, current_r);
                             
-                            // Get flow directions based on river orientation
-                            const std::array<std::pair<int, int>, 2> flow_dirs = 
-                                (cell.orientation == ORIENTATION::HORIZONTAL) 
+                            // Determine flow directions according to river alignment
+                            const std::array<std::pair<int, int>, 2> flow_offsets = 
+                                (tile.orientation == ORIENTATION::HORIZONTAL) 
                                 ? std::array<std::pair<int, int>, 2>{{{1, 0}, {-1, 0}}}
                                 : std::array<std::pair<int, int>, 2>{{{0, 1}, {0, -1}}};
                             
                             int flow_idx = 0;
                             while (flow_idx < 2) {
-                                const auto& fd = flow_dirs[flow_idx];
-                                int nx = cx + fd.first;
-                                int ny = cy + fd.second;
+                                const auto& flow_delta = flow_offsets[flow_idx];
+                                int next_c = current_c + flow_delta.first;
+                                int next_r = current_r + flow_delta.second;
                                 
-                                if (within_board_limits(nx, ny, rows, cols)) {
-                                    // Don't explore into opponent's own scoring area (would be blocked)
-                                    OWNER my_side = opponent(opponent_side);
-                                    if (!is_opponent_scoring_cell(my_side, nx, ny, rows, cols, score_cols)) {
-                                        const auto& next_cell = board[ny][nx];
-                                        if (!next_cell.isEmpty() && 
-                                            next_cell.side == FACE::RIVER && 
-                                            visited.find({nx, ny}) == visited.end()) {
-                                            visited.insert({nx, ny});
-                                            queue.push({nx, ny});
+                                if (within_board_limits(next_c, next_r, h, w)) {
+                                    // Avoid exploring into our own target zone (would be obstructed)
+                                    OWNER our_side = opponent(adversary);
+                                    if (!is_opponent_scoring_cell(our_side, next_c, next_r, h, w, target_cols)) {
+                                        const auto& adjacent_tile = grid[next_r][next_c];
+                                        if (!adjacent_tile.isEmpty() && 
+                                            adjacent_tile.side == FACE::RIVER && 
+                                            explored.find({next_c, next_r}) == explored.end()) {
+                                            explored.insert({next_c, next_r});
+                                            pending.push({next_c, next_r});
                                         }
                                     }
                                 }
@@ -502,289 +492,291 @@ static bool opponent_can_river_score(
                             }
                         }
                         
-                        threat_info.river_entry_x = rx;
-                        threat_info.river_entry_y = ry;
-                        threat_info.river_path_nodes = river_nodes;
+                        defense_data.river_access_col = river_c;
+                        defense_data.river_access_row = river_r;
+                        defense_data.river_route_nodes = pathway_segments;
                         return true;
                     }
-                    ++landing_idx;
+                    ++exit_idx;
                 }
             }
         }
-        ++dir_idx;
+        ++offset_idx;
     }
     
     return false;
 }
 
 // Find one-move threat: opponent can score in their next move
-static bool find_one_move_threat(
-    const CellMap& board,
-    OWNER opponent_side,
-    int rows, int cols,
-    const std::vector<int>& score_cols,
-    Threat& threat_info
+static bool locate_single_move_danger(
+    const CellMap& grid,
+    OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols,
+    Defend& defense_data
 ) {
-    // Scan board for opponent stones
-    int y = 0;
-    while (y < rows) {
-        int x = 0;
-        while (x < cols) {
-            const auto& piece = board[y][x];
+    // Scan grid for adversary pieces
+    int r = 0;
+    while (r < h) {
+        int c = 0;
+        while (c < w) {
+            const auto& tile = grid[r][c];
             
-            // Check if this is an opponent stone
-            if (!piece.isEmpty() && piece.player == opponent_side && piece.side == FACE::STONE) {
-                // IMPORTANT: Skip stones already in the scoring area - they've already scored!
-                bool already_scored = is_player_scoring_slot(x, y, opponent_side, rows, cols, score_cols);
+            // Verify if this is an adversary stone
+            if (!tile.isEmpty() && tile.player == adversary && tile.side == FACE::STONE) {
+                // CRITICAL: Exclude stones already in target zone - they've scored!
+                bool already_in_zone = is_player_scoring_slot(c, r, adversary, h, w, target_cols);
                 
-                std::cerr << "  [THREAT DEBUG] Stone at [" << x << "," << y << "] already_scored=" << already_scored << "\n";
+                std::cerr << "  [DANGER DEBUG] Stone at [" << c << "," << r << "] already_in_zone=" << already_in_zone << "\n";
                 
-                if (already_scored) {
-                    std::cerr << "  [THREAT DEBUG] Skipping stone at [" << x << "," << y << "] - already in scoring area\n";
-                    ++x;
+                if (already_in_zone) {
+                    std::cerr << "  [DANGER DEBUG] Skipping stone at [" << c << "," << r << "] - already in target zone\n";
+                    ++c;
                     continue;
                 }
                 
-                // Check for simple scoring threat
-                if (opponent_can_simple_score(board, x, y, opponent_side, rows, cols, score_cols)) {
-                    threat_info.stone_x = x;
-                    threat_info.stone_y = y;
-                    threat_info.is_simple_threat = true;
-                    std::cerr << "  [THREAT DEBUG] Found ONE-MOVE threat at [" << x << "," << y << "]\n";
+                // Verify for direct scoring danger
+                if (adversary_direct_score_check(grid, c, r, adversary, h, w, target_cols)) {
+                    defense_data.target_col = c;
+                    defense_data.target_row = r;
+                    defense_data.is_direct_attack = true;
+                    std::cerr << "  [DANGER DEBUG] Found SINGLE-MOVE danger at [" << c << "," << r << "]\n";
                     return true;
                 }
                 
-                // Check for river network scoring threat
-                if (opponent_can_river_score(board, x, y, opponent_side, rows, cols, score_cols, threat_info)) {
-                    threat_info.stone_x = x;
-                    threat_info.stone_y = y;
-                    threat_info.is_simple_threat = false;
-                    std::cerr << "  [THREAT DEBUG] Found ONE-MOVE river threat at [" << x << "," << y << "]\n";
+                // Verify for river pathway scoring danger
+                if (adversary_river_score_check(grid, c, r, adversary, h, w, target_cols, defense_data)) {
+                    defense_data.target_col = c;
+                    defense_data.target_row = r;
+                    defense_data.is_direct_attack = false;
+                    std::cerr << "  [DANGER DEBUG] Found SINGLE-MOVE river danger at [" << c << "," << r << "]\n";
                     return true;
                 }
             }
-            ++x;
+            ++c;
         }
-        ++y;
+        ++r;
     }
     
     return false;
 }
 
-// Build a blocking move to counter the detected threat
-static Move build_blocking_move(
-    const CellMap& board,
-    const Threat& threat,
-    OWNER my_side,
-    OWNER opponent_side,
-    int rows, int cols,
-    const std::vector<int>& score_cols
+// Construct a defensive move to neutralize the identified danger
+static Move construct_blocking_action(
+    const CellMap& grid,
+    const Defend& defense,
+    OWNER our_side,
+    OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols
 ) {
-    int threat_x = threat.stone_x;
-    int threat_y = threat.stone_y;
+    int danger_c = defense.target_col;
+    int danger_r = defense.target_row;
     
-    std::cerr << "  [BLOCKING] Attempting to block threat at [" << threat_x << "," << threat_y << "]\n";
+    std::cerr << "  [BLOCK] Attempting to neutralize danger at [" << danger_c << "," << danger_r << "]\n";
     
-    // If threat is not already in opponent's scoring area, try to push it away
-    if (!is_player_scoring_slot(threat_x, threat_y, opponent_side, rows, cols, score_cols)) {
-        const std::array<std::pair<int, int>, 4> directions = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+    // If danger piece is not already in adversary's target zone, attempt to displace it
+    if (!is_player_scoring_slot(danger_c, danger_r, adversary, h, w, target_cols)) {
+        static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
         
-        std::cerr << "  [BLOCKING] Trying to push threat stone away...\n";
+        std::cerr << "  [BLOCK] Attempting to displace danger stone...\n";
         
-        int dir_idx = 0;
-        while (dir_idx < 4) {
-            const auto& dir = directions[dir_idx];
-            int push_from_x = threat_x - dir.first;
-            int push_from_y = threat_y - dir.second;
-            int push_to_x = threat_x + dir.first;
-            int push_to_y = threat_y + dir.second;
+        int offset_idx = 0;
+        while (offset_idx < 4) {
+            const auto& delta = offsets[offset_idx];
+            int origin_c = danger_c - delta.first;
+            int origin_r = danger_r - delta.second;
+            int dest_c = danger_c + delta.first;
+            int dest_r = danger_r + delta.second;
             
-            if (within_board_limits(push_from_x, push_from_y, rows, cols) && 
-                within_board_limits(push_to_x, push_to_y, rows, cols)) {
+            if (within_board_limits(origin_c, origin_r, h, w) && 
+                within_board_limits(dest_c, dest_r, h, w)) {
                 
-                const auto& from_cell = board[push_from_y][push_from_x];
-                const auto& to_cell = board[push_to_y][push_to_x];
+                const auto& origin_tile = grid[origin_r][origin_c];
+                const auto& dest_tile = grid[dest_r][dest_c];
                 
-                // Can we push with our stone?
-                if (!from_cell.isEmpty() && 
-                    from_cell.side == FACE::STONE && 
-                    from_cell.player == my_side &&
-                    to_cell.isEmpty() &&
-                    !is_player_scoring_slot(push_to_x, push_to_y, opponent_side, rows, cols, score_cols)) {
-                    std::cerr << "  [BLOCKING] ✓ Found stone push: [" << push_from_x << "," << push_from_y 
-                              << "] -> [" << threat_x << "," << threat_y << "] -> [" << push_to_x << "," << push_to_y << "]\n";
-                    return Move{"push", {push_from_x, push_from_y}, {threat_x, threat_y}, {push_to_x, push_to_y}, ""};
+                // Can displacement occur using our stone?
+                if (!origin_tile.isEmpty() && 
+                    origin_tile.side == FACE::STONE && 
+                    origin_tile.player == our_side &&
+                    dest_tile.isEmpty() &&
+                    !is_player_scoring_slot(dest_c, dest_r, adversary, h, w, target_cols)) {
+                    std::cerr << "  [BLOCK] ✓ Located stone displacement: [" << origin_c << "," << origin_r 
+                              << "] -> [" << danger_c << "," << danger_r << "] -> [" << dest_c << "," << dest_r << "]\n";
+                    return Move{"push", {origin_c, origin_r}, {danger_c, danger_r}, {dest_c, dest_r}, ""};
                 }
             }
-            ++dir_idx;
+            ++offset_idx;
         }
         
-        std::cerr << "  [BLOCKING] Trying to push threat with our rivers...\n";
+        std::cerr << "  [BLOCK] Attempting to displace danger with our river pathways...\n";
         
-        // Try to push with our river
-        dir_idx = 0;
-        while (dir_idx < 4) {
-            const auto& dir = directions[dir_idx];
-            int river_x = threat_x - dir.first;
-            int river_y = threat_y - dir.second;
+        // Attempt to displace using our river
+        offset_idx = 0;
+        while (offset_idx < 4) {
+            const auto& delta = offsets[offset_idx];
+            int river_c = danger_c - delta.first;
+            int river_r = danger_r - delta.second;
             
-            if (within_board_limits(river_x, river_y, rows, cols)) {
-                const auto& river_cell = board[river_y][river_x];
+            if (within_board_limits(river_c, river_r, h, w)) {
+                const auto& river_tile = grid[river_r][river_c];
                 
-                if (!river_cell.isEmpty() && 
-                    river_cell.side == FACE::RIVER && 
-                    river_cell.player == my_side) {
+                if (!river_tile.isEmpty() && 
+                    river_tile.side == FACE::RIVER && 
+                    river_tile.player == our_side) {
                     
-                    std::cerr << "  [BLOCKING] Found our river at [" << river_x << "," << river_y << "], exploring push destinations...\n";
+                    std::cerr << "  [BLOCK] Located our river at [" << river_c << "," << river_r << "], analyzing displacement destinations...\n";
                     
-                    // Find where we can push the threat stone via river
-                    // Use river_push=true and pass the stone's owner (opponent_side)
-                    auto push_destinations = MoveGenerator::explore_river_network(
-                        board, river_x, river_y, threat_x, threat_y, opponent_side, rows, cols, score_cols, true
+                    // Identify where danger stone can be displaced via river
+                    // Utilize river_push=true and specify stone's owner (adversary)
+                    auto displacement_targets = MoveGenerator::explore_river_network(
+                        grid, river_c, river_r, danger_c, danger_r, adversary, h, w, target_cols, true
                     );
                     
-                    std::cerr << "  [BLOCKING] Found " << push_destinations.size() << " push destinations\n";
+                    std::cerr << "  [BLOCK] Located " << displacement_targets.size() << " displacement targets\n";
                     
-                    int dest_idx = 0;
-                    while (dest_idx < static_cast<int>(push_destinations.size())) {
-                        int dest_x = push_destinations[dest_idx][0];
-                        int dest_y = push_destinations[dest_idx][1];
+                    int target_idx = 0;
+                    while (target_idx < static_cast<int>(displacement_targets.size())) {
+                        int target_c = displacement_targets[target_idx][0];
+                        int target_r = displacement_targets[target_idx][1];
                         
-                        std::cerr << "  [BLOCKING] Checking destination [" << dest_x << "," << dest_y << "]\n";
+                        std::cerr << "  [BLOCK] Evaluating target [" << target_c << "," << target_r << "]\n";
                         
-                        // Push to any location that's NOT the opponent's scoring area
-                        if (!is_player_scoring_slot(dest_x, dest_y, opponent_side, rows, cols, score_cols)) {
-                            std::cerr << "  [BLOCKING] ✓ Found river push: [" << river_x << "," << river_y 
-                                      << "] -> [" << threat_x << "," << threat_y << "] -> [" << dest_x << "," << dest_y << "]\n";
-                            return Move{"push", {river_x, river_y}, {threat_x, threat_y}, {dest_x, dest_y}, ""};
+                        // Displace to any location excluding adversary's target zone
+                        if (!is_player_scoring_slot(target_c, target_r, adversary, h, w, target_cols)) {
+                            std::cerr << "  [BLOCK] ✓ Located river displacement: [" << river_c << "," << river_r 
+                                      << "] -> [" << danger_c << "," << danger_r << "] -> [" << target_c << "," << target_r << "]\n";
+                            return Move{"push", {river_c, river_r}, {danger_c, danger_r}, {target_c, target_r}, ""};
                         } else {
-                            std::cerr << "  [BLOCKING] Destination is opponent's scoring area, skipping\n";
+                            std::cerr << "  [BLOCK] Target is adversary's scoring zone, bypassing\n";
                         }
-                        ++dest_idx;
+                        ++target_idx;
                     }
                 }
             }
-            ++dir_idx;
+            ++offset_idx;
         }
     } else {
-        std::cerr << "  [BLOCKING] Threat is already in scoring area, cannot push\n";
+        std::cerr << "  [BLOCK] Danger is already in scoring zone, cannot displace\n";
     }
     
-    // If it's a river threat, try rotating our rivers in the path
-    int river_idx = 0;
-    while (river_idx < static_cast<int>(threat.river_path_nodes.size())) {
-        int rx = threat.river_path_nodes[river_idx].first;
-        int ry = threat.river_path_nodes[river_idx].second;
+    // If it's a river danger, attempt rotating our rivers in the pathway
+    int segment_idx = 0;
+    while (segment_idx < static_cast<int>(defense.river_route_nodes.size())) {
+        int river_c = defense.river_route_nodes[segment_idx].first;
+        int river_r = defense.river_route_nodes[segment_idx].second;
         
-        if (within_board_limits(rx, ry, rows, cols)) {
-            const auto& river_cell = board[ry][rx];
+        if (within_board_limits(river_c, river_r, h, w)) {
+            const auto& river_tile = grid[river_r][river_c];
             
-            if (!river_cell.isEmpty() && 
-                river_cell.side == FACE::RIVER && 
-                river_cell.player == my_side) {
-                // Rotate this river to break the path
-                return Move{"rotate", {rx, ry}, {rx, ry}, {}, ""};
+            if (!river_tile.isEmpty() && 
+                river_tile.side == FACE::RIVER && 
+                river_tile.player == our_side) {
+                // Rotate this river to disrupt the pathway
+                return Move{"rotate", {river_c, river_r}, {river_c, river_r}, {}, ""};
             }
         }
-        ++river_idx;
+        ++segment_idx;
     }
     
     return Move{};
 }
 
-// Find two-move threat: opponent can set up a scoring opportunity in two moves
-static bool find_two_move_threat(
-    const CellMap& board,
-    OWNER opponent_side,
-    int rows, int cols,
-    const std::vector<int>& score_cols,
-    Threat& threat_info
+// Identify two-move danger: adversary can establish scoring position in two moves
+static bool locate_dual_move_danger(
+    const CellMap& grid,
+    OWNER adversary,
+    int h, int w,
+    const std::vector<int>& target_cols,
+    Defend& defense_data
 ) {
-    // Check each opponent stone to see if it can reach a position
-    // from which it could score in the next move
+    // Examine each adversary stone to determine if it can advance to a position
+    // from which scoring becomes achievable in the subsequent move
     
-    int y = 0;
-    while (y < rows) {
-        int x = 0;
-        while (x < cols) {
-            const auto& piece = board[y][x];
+    int r = 0;
+    while (r < h) {
+        int c = 0;
+        while (c < w) {
+            const auto& tile = grid[r][c];
             
-            if (!piece.isEmpty() && piece.player == opponent_side && piece.side == FACE::STONE) {
-                // IMPORTANT: Skip stones already in the scoring area - they've already scored!
-                if (is_player_scoring_slot(x, y, opponent_side, rows, cols, score_cols)) {
-                    ++x;
+            if (!tile.isEmpty() && tile.player == adversary && tile.side == FACE::STONE) {
+                // CRITICAL: Exclude stones already in target zone - they've scored!
+                if (is_player_scoring_slot(c, r, adversary, h, w, target_cols)) {
+                    ++c;
                     continue;
                 }
                 
-                // Try all possible moves for this stone
-                const std::array<std::pair<int, int>, 4> directions = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
+                // Evaluate all potential moves for this stone
+                static constexpr std::array<std::pair<int, int>, 4> offsets = {{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}};
                 
-                // Check simple moves
-                int dir_idx = 0;
-                while (dir_idx < 4) {
-                    const auto& dir = directions[dir_idx];
-                    int nx = x + dir.first;
-                    int ny = y + dir.second;
+                // Verify direct adjacency moves
+                int offset_idx = 0;
+                while (offset_idx < 4) {
+                    const auto& delta = offsets[offset_idx];
+                    int next_c = c + delta.first;
+                    int next_r = r + delta.second;
                     
-                    if (within_board_limits(nx, ny, rows, cols) && board[ny][nx].isEmpty()) {
-                        // Simulate this move
-                        CellMap simulated_board = board;
-                        simulated_board[ny][nx] = simulated_board[y][x];
-                        simulated_board[y][x] = Piece{};
+                    if (within_board_limits(next_c, next_r, h, w) && grid[next_r][next_c].isEmpty()) {
+                        // Simulate relocation to this position
+                        CellMap test_grid = grid;
+                        test_grid[next_r][next_c] = test_grid[r][c];
+                        test_grid[r][c] = Piece{};
                         
-                        // Check if from this new position, opponent can score
-                        if (opponent_can_simple_score(simulated_board, nx, ny, opponent_side, rows, cols, score_cols) ||
-                            opponent_can_river_score(simulated_board, nx, ny, opponent_side, rows, cols, score_cols, threat_info)) {
-                            threat_info.stone_x = x;
-                            threat_info.stone_y = y;
+                        // Verify if scoring is achievable from new position
+                        Defend temp_defense;
+                        if (adversary_direct_score_check(test_grid, next_c, next_r, adversary, h, w, target_cols) ||
+                            adversary_river_score_check(test_grid, next_c, next_r, adversary, h, w, target_cols, temp_defense)) {
+                            defense_data.target_col = c;
+                            defense_data.target_row = r;
                             return true;
                         }
                     }
-                    ++dir_idx;
+                    ++offset_idx;
                 }
                 
-                // Check river network moves
-                dir_idx = 0;
-                while (dir_idx < 4) {
-                    const auto& dir = directions[dir_idx];
-                    int rx = x + dir.first;
-                    int ry = y + dir.second;
+                // Verify river pathway traversal moves
+                offset_idx = 0;
+                while (offset_idx < 4) {
+                    const auto& delta = offsets[offset_idx];
+                    int river_c = c + delta.first;
+                    int river_r = r + delta.second;
                     
-                    if (within_board_limits(rx, ry, rows, cols)) {
-                        const auto& river_cell = board[ry][rx];
+                    if (within_board_limits(river_c, river_r, h, w)) {
+                        const auto& river_tile = grid[river_r][river_c];
                         
-                        if (!river_cell.isEmpty() && river_cell.side == FACE::RIVER) {
-                            auto landings = MoveGenerator::explore_river_network(
-                                board, rx, ry, x, y, opponent_side, rows, cols, score_cols, false
+                        if (!river_tile.isEmpty() && river_tile.side == FACE::RIVER) {
+                            auto destinations = MoveGenerator::explore_river_network(
+                                grid, river_c, river_r, c, r, adversary, h, w, target_cols, false
                             );
                             
-                            int landing_idx = 0;
-                            while (landing_idx < static_cast<int>(landings.size())) {
-                                int lx = landings[landing_idx][0];
-                                int ly = landings[landing_idx][1];
+                            int dest_idx = 0;
+                            while (dest_idx < static_cast<int>(destinations.size())) {
+                                int land_c = destinations[dest_idx][0];
+                                int land_r = destinations[dest_idx][1];
                                 
-                                // Simulate moving to this landing
-                                CellMap simulated_board = board;
-                                simulated_board[ly][lx] = simulated_board[y][x];
-                                simulated_board[y][x] = Piece{};
+                                // Simulate arrival at this destination
+                                CellMap test_grid = grid;
+                                test_grid[land_r][land_c] = test_grid[r][c];
+                                test_grid[r][c] = Piece{};
                                 
-                                // Check if from this position, opponent can score next move
-                                if (opponent_can_simple_score(simulated_board, lx, ly, opponent_side, rows, cols, score_cols) ||
-                                    opponent_can_river_score(simulated_board, lx, ly, opponent_side, rows, cols, score_cols, threat_info)) {
-                                    threat_info.stone_x = x;
-                                    threat_info.stone_y = y;
+                                // Verify if next-move scoring is achievable from here
+                                Defend temp_defense;
+                                if (adversary_direct_score_check(test_grid, land_c, land_r, adversary, h, w, target_cols) ||
+                                    adversary_river_score_check(test_grid, land_c, land_r, adversary, h, w, target_cols, temp_defense)) {
+                                    defense_data.target_col = c;
+                                    defense_data.target_row = r;
                                     return true;
                                 }
-                                ++landing_idx;
+                                ++dest_idx;
                             }
                         }
                     }
-                    ++dir_idx;
+                    ++offset_idx;
                 }
             }
-            ++x;
+            ++c;
         }
-        ++y;
+        ++r;
     }
     
     return false;
@@ -1917,18 +1909,18 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     std::cerr << "\n--- THREAT DETECTION ---\n";
     
     // Check for one-move threats
-    Threat one_move_threat;
-    if (find_one_move_threat(board, opponent_player, rows, cols, score_cols, one_move_threat)) {
+    Defend single_move_defense;
+    if (locate_single_move_danger(board, opponent_player, rows, cols, score_cols, single_move_defense)) {
         std::cerr << "⚠ ONE-MOVE THREAT DETECTED!\n";
-        std::cerr << "  Opponent stone at: [" << one_move_threat.stone_x << "," << one_move_threat.stone_y << "]\n";
-        std::cerr << "  Threat type: " << (one_move_threat.is_simple_threat ? "Simple (direct move)" : "River network") << "\n";
+        std::cerr << "  Opponent stone at: [" << single_move_defense.target_col << "," << single_move_defense.target_row << "]\n";
+        std::cerr << "  Threat type: " << (single_move_defense.is_direct_attack ? "Simple (direct move)" : "River network") << "\n";
         
-        if (!one_move_threat.is_simple_threat) {
-            std::cerr << "  River entry point: [" << one_move_threat.river_entry_x << "," << one_move_threat.river_entry_y << "]\n";
-            std::cerr << "  River path nodes: " << one_move_threat.river_path_nodes.size() << "\n";
+        if (!single_move_defense.is_direct_attack) {
+            std::cerr << "  River entry point: [" << single_move_defense.river_access_col << "," << single_move_defense.river_access_row << "]\n";
+            std::cerr << "  River path nodes: " << single_move_defense.river_route_nodes.size() << "\n";
         }
         
-        Move blocking_move = build_blocking_move(board, one_move_threat, agent.side_, opponent_player, rows, cols, score_cols);
+        Move blocking_move = construct_blocking_action(board, single_move_defense, agent.side_, opponent_player, rows, cols, score_cols);
         if (blocking_move.action != "none") {
             std::cerr << "✓ BLOCKING MOVE FOUND!\n";
             std::cerr << "  Action: " << blocking_move.action 
@@ -1947,13 +1939,13 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
     }
     
     // Check for two-move threats
-    Threat two_move_threat;
-    if (find_two_move_threat(board, opponent_player, rows, cols, score_cols, two_move_threat)) {
+    Defend dual_move_defense;
+    if (locate_dual_move_danger(board, opponent_player, rows, cols, score_cols, dual_move_defense)) {
         std::cerr << "⚠ TWO-MOVE THREAT DETECTED!\n";
-        std::cerr << "  Opponent stone at: [" << two_move_threat.stone_x << "," << two_move_threat.stone_y << "]\n";
+        std::cerr << "  Opponent stone at: [" << dual_move_defense.target_col << "," << dual_move_defense.target_row << "]\n";
         std::cerr << "  This stone can reach a winning position in 2 moves.\n";
         
-        Move preventive_move = build_blocking_move(board, two_move_threat, agent.side_, opponent_player, rows, cols, score_cols);
+        Move preventive_move = construct_blocking_action(board, dual_move_defense, agent.side_, opponent_player, rows, cols, score_cols);
         if (preventive_move.action != "none") {
             std::cerr << "✓ PREVENTIVE BLOCKING MOVE FOUND!\n";
             std::cerr << "  Action: " << preventive_move.action 
@@ -1967,10 +1959,10 @@ Move SearchManager::find_best_move(const CellMap& board, int rows, int cols, con
         std::cerr << "No two-move threats detected.\n";
     }
     
-    // 1.75 ---- SCORING AREA REARRANGEMENT (FSM) ----
+    // 1.75 ---- SCORING AREA REARRANGEMENT ----
     // Check if we need to rearrange stones in our scoring row to make room for incoming stones
     std::cerr << "\n--- SCORING AREA REARRANGEMENT ---\n";
-    Move rearrangement_move = scoring_fsm_step(board, agent.side_, opponent_player, rows, cols, score_cols);
+    Move rearrangement_move = optimize_zone_layout(board, agent.side_, opponent_player, rows, cols, score_cols);
     if (rearrangement_move.action != "none") {
         std::cerr << "✓ REARRANGEMENT MOVE FOUND!\n";
         std::cerr << "  Moving stone within scoring row to make room for incoming piece\n";
@@ -2352,36 +2344,36 @@ Move StudentAgent::choose(const Board& py_board, int rows, int cols, const std::
     CellMap board = convert_pyboard_to_fastboard(py_board, rows, cols);
     
     // ---- [NEWLY ADDED OPENING BOOK LOGIC - robust version] ----
-    if (opening_book_active_ && opening_book_index_ < opening_book_moves_[side_].size()) {
-        const auto &book_moves = opening_book_moves_.at(side_);
+    // if (opening_book_active_ && opening_book_index_ < opening_book_moves_[side_].size()) {
+    //     const auto &book_moves = opening_book_moves_.at(side_);
 
-        // Find the first valid book move at-or-after opening_book_index_
-        int chosen_index = -1;
-        for (size_t i = opening_book_index_; i < book_moves.size(); ++i) {
-            if (validate_opening_move(board, book_moves[i], rows, cols, score_cols)) {
-                chosen_index = static_cast<int>(i);
-                break;
-            }
-        }
+    //     // Find the first valid book move at-or-after opening_book_index_
+    //     int chosen_index = -1;
+    //     for (size_t i = opening_book_index_; i < book_moves.size(); ++i) {
+    //         if (validate_opening_move(board, book_moves[i], rows, cols, score_cols)) {
+    //             chosen_index = static_cast<int>(i);
+    //             break;
+    //         }
+    //     }
 
-        if (chosen_index >= 0) {
-            const Move &next_move = book_moves[chosen_index];
+    //     if (chosen_index >= 0) {
+    //         const Move &next_move = book_moves[chosen_index];
 
-            // Advance index to the move AFTER the one we are playing
-            opening_book_index_ = chosen_index + 1;
+    //         // Advance index to the move AFTER the one we are playing
+    //         opening_book_index_ = chosen_index + 1;
 
-            // Update position history: insert current position's hash (as before)
-            SearchManager temp_search_manager(*this);
-            uint64_t current_hash = temp_search_manager.compute_hash(board, side_, rows, cols);
-            position_history.insert(current_hash);
+    //         // Update position history: insert current position's hash (as before)
+    //         SearchManager temp_search_manager(*this);
+    //         uint64_t current_hash = temp_search_manager.compute_hash(board, side_, rows, cols);
+    //         position_history.insert(current_hash);
 
-            return next_move;
-        } else {
-            // No valid book move found (opponent interfered with the planned sequence).
-            opening_book_active_ = false;
-            // fall-through to minimax below
-        }
-    }
+    //         return next_move;
+    //     } else {
+    //         // No valid book move found (opponent interfered with the planned sequence).
+    //         opening_book_active_ = false;
+    //         // fall-through to minimax below
+    //     }
+    // }
     // ---- [END OPENING BOOK LOGIC] ----
 
     
