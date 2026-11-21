@@ -33,6 +33,6 @@ fi
 cmake --build . --config Release
 
 # Copy the module to parent directory
-cp student_agent_module*.so ../
+# the Python wrapper imports the module from build/
 
 echo "Compilation complete!"

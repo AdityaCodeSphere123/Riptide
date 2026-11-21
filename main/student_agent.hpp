@@ -1,134 +1,53 @@
+// student_agent.hpp - Python-facing agent for Rivers & Stones.
 #pragma once
 
-#include "agent.hpp"
 #include <string>
+#include <unordered_set>
 #include <vector>
-#include <map>
-#include <utility>
-#include <array>
-#include <chrono>
-#include <cstdint>
-#include <set>
 
-using namespace std;
+#include "agent.hpp"
+#include "rules.hpp"
+#include "search.hpp"
 
 /**
- * StudentAgent: AI agent for Rivers and Stones game
- * Implements minimax search with alpha-beta pruning and advanced evaluation
+ * StudentAgent: converts the engine's board into the compact rs::Game, runs an
+ * iterative-deepening alpha-beta search, and converts the chosen move back.
  */
 class StudentAgent {
 public:
-    explicit StudentAgent(std::string player_side)
-        : MY_SIDE(std::move(player_side)) {
-        OPP_SIDE = (MY_SIDE == "circle") ? "square" : "circle";
-        init_zobrist_hashing();
-    }
+    explicit StudentAgent(std::string player_side);
 
-    // Main decision function - chooses best move for current board state
+    // Main decision function, called once per turn by the game engine.
     Move choose(const Board& board, int rows, int cols,
                 const std::vector<int>& score_cols,
                 float current_player_time,
                 float opponent_time);
 
-    // Public member variables for player identification
+    // All legal moves for `player` (used by the rules test in tools/).
+    std::vector<Move> legal_moves(const Board& board, int rows, int cols,
+                                  const std::vector<int>& score_cols,
+                                  const std::string& player);
+
+    // Board (one digit per cell, see rules.hpp) after each legal move, in legal_moves order.
+    // Also verifies that undoing each move restores the position exactly.
+    std::vector<std::string> boards_after_moves(const Board& board, int rows, int cols,
+                                                const std::vector<int>& score_cols,
+                                                const std::string& player);
+
+    // Summary of the last search: depth, score, nodes, time.
+    std::string last_info() const { return last_info_; }
+
     std::string MY_SIDE;
     std::string OPP_SIDE;
 
 private:
-    // ===== MINIMAX SEARCH =====
-    // Core minimax algorithm with alpha-beta pruning
-    std::pair<Move, double> minimax_search(
-        Board& board,
-        PieceMap& my_pieces,
-        PieceMap& opp_pieces,
-        int depth,
-        std::string current_player,
-        double alpha,
-        double beta,
-        const std::set<uint64_t>& position_history,
-        int initial_depth);
+    void load(rs::Game& g, const Board& board, int rows, int cols,
+              const std::vector<int>& score_cols, int to_move) const;
+    Move to_engine_move(const rs::Game& g, const rs::Mv& m) const;
 
-    // ===== EVALUATION FUNCTIONS =====
-    // Main board evaluation function
-    double evaluate_position(
-        Board& board,
-        PieceMap& my_pieces,
-        PieceMap& opp_pieces);
-
-    // ===== MOVE GENERATION =====
-    // Generate all legal moves for a player
-    std::vector<Move> generate_moves(
-        const Board& board,
-        const PieceMap& player_pieces,
-        const std::string& player,
-        int rows,
-        int cols);
-
-    // Generate moves for a specific piece
-    std::vector<Move> generate_piece_moves(
-        const Board& board,
-        int x, int y,
-        const Piece& piece,
-        const std::string& player,
-        int rows, int cols);
-
-    // ===== MOVE EXECUTION AND UNDO =====
-    // Apply a move to the board (modifies board state)
-    void apply_move(
-        Board& board,
-        PieceMap& my_pieces,
-        PieceMap& opp_pieces,
-        const Move& move,
-        const std::string& player);
-
-    // Undo a previously applied move (restores board state)
-    void undo_move(
-        Board& board,
-        PieceMap& my_pieces,
-        PieceMap& opp_pieces,
-        const Move& move,
-        const std::string& player,
-        const Piece& saved_from_piece,
-        const Piece& saved_to_piece,
-        const Piece& saved_pushed_piece);
-
-    // ===== RIVER MOVEMENT LOGIC =====
-    // Calculate all positions reachable via river network
-    std::vector<std::pair<int, int>> compute_river_destinations(
-        const Board& board,
-        int start_x, int start_y,
-        int rows, int cols,
-        const std::string& player);
-
-    // ===== ZOBRIST HASHING FOR TRANSPOSITION =====
-    // Initialize random values for Zobrist hashing
-    void init_zobrist_hashing();
-    
-    // Calculate hash for current board position
-    uint64_t compute_board_hash(const Board& board, int rows, int cols);
-    
-    // Get piece type index for hashing
-    int get_piece_type_index(const Piece& piece);
-
-    // Zobrist hash table and game history
-    std::vector<std::vector<uint64_t>> zobrist_table;
-    std::set<uint64_t> game_position_history;
-
-    // ===== HELPER FUNCTIONS =====
-    // Check if position is within board bounds
-    inline bool is_valid_position(int x, int y, int rows, int cols) const {
-        return x >= 0 && x < cols && y >= 0 && y < rows;
-    }
-
-    // Check if position is in my scoring area
-    inline bool is_my_goal(int x, int y, int rows, int cols) const {
-        if (x < 4 || x > 7) return false;
-        return (MY_SIDE == "circle") ? (y == 2) : (y == rows - 3);
-    }
-
-    // Check if position is in opponent's scoring area
-    inline bool is_opponent_goal(int x, int y, int rows, int cols) const {
-        if (x < 4 || x > 7) return false;
-        return (MY_SIDE == "circle") ? (y == rows - 3) : (y == 2);
-    }
+    int me_;
+    rs::Searcher searcher_;
+    std::unordered_set<uint64_t> history_;  // positions seen in this game
+    std::string last_info_;
+    double reserve_ = -1;  // clock reserve the search never touches (set on the first move)
 };

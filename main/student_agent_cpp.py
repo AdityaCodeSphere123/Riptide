@@ -1,3 +1,4 @@
+import os
 import build.student_agent_module as student_agent
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
@@ -76,24 +77,15 @@ class StudentAgent(BaseAgent):
 
         self.agent = student_agent.StudentAgent(player)
 
-    def choose(self, board: List[List[Any]],  rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
-        """Choose a move.
-
-        The game engine passes the raw board (a list of rows). Older code expected a
-        dict with a "board" key; that caused a TypeError when indexing a list with
-        a string. Accept the board list directly to match `gameEngine.py` calls.
-        """
-        # board is already the 2D list from the engine; convert it to the
-        # list-of-list-of-dicts representation the C++ wrapper expects.
-        # Keep a lightweight debug print for now (can be removed later).
-        print(board)
+    def choose(self, board: List[List[Any]], rows: int, cols: int, score_cols: List[int], current_player_time: float, opponent_time: float) -> Optional[Dict[str, Any]]:
+        """Convert the engine board for C++, run the search, and translate the move back."""
         board_for_cpp = convert_board_to_dict(board)
-        # pass both timing arguments because the C++ binding expects them
         cpp_move = self.agent.choose(board_for_cpp, rows, cols, score_cols, current_player_time, opponent_time)
-        if cpp_move is None:
+        if os.environ.get("STONES_VERBOSE"):
+            print(f"[{self.player} bot] {self.agent.last_info()}")
+        if cpp_move is None or not cpp_move.action:
             return None
 
-        # Translate to engine-compatible dict
         move_dict = {
             "action": cpp_move.action,
             "from": cpp_move.from_pos,
@@ -101,11 +93,11 @@ class StudentAgent(BaseAgent):
         }
         if cpp_move.action == "push":
             move_dict["pushed_to"] = cpp_move.pushed_to
-        if cpp_move.action == "flip":
+        if cpp_move.action == "flip" and cpp_move.orientation:
             move_dict["orientation"] = cpp_move.orientation
 
         return move_dict
-    
+
 
 def test_student_agent():
     """
